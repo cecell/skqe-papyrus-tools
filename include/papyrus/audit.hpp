@@ -78,6 +78,11 @@ struct AuditOptions {
     // The whole set (optional, not owned). Without it the property and state
     // rules only see this one script.
     const AuditIndex* index = nullptr;
+    // The file name, without extension, of the archive this script was read
+    // from ("" for a loose file). The game loads a plugin's archive only
+    // while that plugin is active, so Game.GetFormFromFile on a plugin of the
+    // same name cannot come back None for lack of the plugin.
+    std::string archiveName;
 };
 
 struct AuditResult {

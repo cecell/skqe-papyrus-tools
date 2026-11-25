@@ -1459,6 +1459,36 @@ Function NoneLocation()
     done = here.IsCleared()
 EndFunction
 
+Function NoneMaster()
+    Quest q = Game.GetFormFromFile(0x800, "Dawnguard.esm") as Quest
+    q.Start()
+EndFunction
+
+Function NoneOwnArchive()
+    Quest q = Game.GetFormFromFile(0x800, "AuditMod.esp") as Quest
+    q.Start()
+EndFunction
+
+Function NoneSibling()
+    Quest q = Game.GetFormFromFile(0x800, "Other.esp") as Quest
+    If q != None
+        Location l = Game.GetFormFromFile(0x801, "Other.esp") as Location
+        done = l.IsCleared()
+    EndIf
+EndFunction
+
+Function NoneCalledTwice()
+    If GetCurrentLocation() != None
+        done = GetCurrentLocation().IsCleared()
+    EndIf
+EndFunction
+
+Function NoneComparedNotTested(Location there)
+    If GetCurrentLocation() != there
+        done = GetCurrentLocation().IsCleared()
+    EndIf
+EndFunction
+
 Function Recurse(Int n)
     Recurse(n + 1)
 EndFunction
@@ -1580,6 +1610,26 @@ EndEvent
     CHECK(count(a, "NoneDerefModChecked") == 0);
     CHECK(has(a, "NoneArg", "none-deref-unchecked"));
     CHECK(has(a, "NoneLocation", "none-deref-unchecked"));
+    {
+        // The patterns that make a None result unlikely, recognised in the code.
+        auto severity = [](const AuditResult& res, const char* fn) {
+            for (const Finding& f : res.findings) {
+                if (f.function == fn && f.rule == "none-deref-unchecked") return int(f.severity);
+            }
+            return -1;
+        };
+        CHECK(count(a, "NoneMaster") == 0);                 // the masters always load
+        CHECK(severity(a, "NoneOwnArchive") == int(Severity::Warning));  // loose: no archive to go by
+        AuditOptions inArchive = opt;
+        inArchive.archiveName = "AuditMod";
+        const AuditResult b = audit(sample, inArchive);
+        CHECK(count(b, "NoneOwnArchive") == 0);             // the archive loads only with its plugin
+        CHECK(severity(b, "NoneDeref") == int(Severity::Warning));
+        CHECK(severity(a, "NoneSibling") == int(Severity::Info));
+        CHECK(severity(a, "NoneCalledTwice") == int(Severity::Info));
+        CHECK(severity(a, "NoneComparedNotTested") == int(Severity::Warning));  // compared, not tested
+        CHECK(severity(a, "NoneLocation") == int(Severity::Warning));
+    }
     CHECK(has(a, "Recurse", "recursion-unconditional"));
     CHECK(has(a, "RecurseGuarded", "recursion"));
     CHECK(!has(a, "RecurseGuarded", "recursion-unconditional"));

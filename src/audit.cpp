@@ -91,7 +91,7 @@ const std::vector<AuditRule> kRules = {
     {kEventCallsQuest, Severity::Info, "threads", "a per-item or per-actor event (OnItemAdded, OnDeath, OnHit, ...) calling into a quest script: every instance queues on the quest's lock"},
     {kRecursionUnconditional, Severity::Error, "threads", "a function that calls itself outside any If or While"},
     {kRecursion, Severity::Info, "threads", "a function that calls itself"},
-    {kNoneDeref, Severity::Warning, "results", "a call or property access on the result of a function that returns None in ordinary situations, with no check before it"},
+    {kNoneDeref, Severity::Warning, "results", "a call or property access on the result of a function that returns None in ordinary situations, with no check before it (info when another form from the same plugin, or the same call, was tested first)"},
     {kArrayNone, Severity::Error, "results", "an array indexed before anything creates it"},
     {kArrayOffByOne, Severity::Error, "results", "a loop that indexes an array up to and including its Length"},
     {kGotoStateUnknown, Severity::Error, "results", "GotoState to a state neither the script nor its ancestors declare"},
@@ -354,11 +354,29 @@ std::string callee_key(const Expr& e, const Ctx& c) {
     if (e.call == CallKind::Static) return lower(c.str(e.cls)) + "." + lower(c.str(e.name));
     return lower(c.str(e.name));
 }
+std::string plugin_of(const Expr& call, const Ctx& c);
+
+// True when Game.GetFormFromFile names a plugin that is certainly loaded
+// whenever this script runs: one of the five masters Special Edition always
+// loads first (on Legendary Edition the three DLC are optional, but this tool
+// is for Special Edition), or the plugin whose archive the script came from.
+bool plugin_certainly_loaded(const Expr& call, const Ctx& c) {
+    const std::string p = plugin_of(call, c);
+    if (p.empty()) return false;
+    if (p == "skyrim.esm" || p == "update.esm" || p == "dawnguard.esm" || p == "hearthfires.esm" || p == "dragonborn.esm")
+        return true;
+    if (c.opt.archiveName.empty()) return false;
+    const size_t dot = p.rfind('.');
+    return (dot == std::string::npos ? p : p.substr(0, dot)) == lower(c.opt.archiveName);
+}
+
 const NoneProne* none_prone(const Expr& e, const Ctx& c) {
     const std::string key = callee_key(e, c);
     if (key.empty()) return nullptr;
     for (const NoneProne& n : kNoneProne) {
-        if (key == n.callee) return &n;
+        if (key != n.callee) continue;
+        if (key == "game.getformfromfile" && plugin_certainly_loaded(e, c)) return nullptr;
+        return &n;
     }
     return nullptr;
 }
@@ -725,6 +743,14 @@ struct NoneState {
     std::map<StrIdx, const Expr*> nullable;  // local -> the call that produced it
     std::set<StrIdx> checked;
     std::set<std::string> pluginsChecked;    // lowercased plugin names the function asked Game about
+    // Plugins of which a GetFormFromFile result has been tested for None: the
+    // plugin is loaded, so another form from it is missing only if that
+    // version of the plugin lacks it (reported as info).
+    std::set<std::string> pluginsSeen;
+    // None-prone calls tested directly in a condition (`If GetCurrentLocation()`):
+    // the same call made again right after is very likely the same value
+    // (reported as info).
+    std::vector<const Expr*> callsTested;
 };
 
 // The plugin literal of a Game.GetFormFromFile call, lowercased ("" if none).
@@ -733,6 +759,65 @@ std::string plugin_of(const Expr& call, const Ctx& c) {
     const Expr& a = strip_casts(*call.kids[1]);
     if (a.kind != ExprKind::Lit || a.lit.type != ValueType::String) return "";
     return lower(c.str(a.lit.str()));
+}
+
+// Same expression, node for node (within one script, so string indices compare).
+bool same_expr(const Expr& a, const Expr& b) {
+    if (a.kind != b.kind || a.name != b.name || a.cls != b.cls || a.call != b.call || a.op != b.op || a.kids.size() != b.kids.size())
+        return false;
+    if (a.kind == ExprKind::Lit && (a.lit.type != b.lit.type || a.lit.bits != b.lit.bits)) return false;
+    for (size_t i = 0; i < a.kids.size(); ++i) {
+        if (!same_expr(*a.kids[i], *b.kids[i])) return false;
+    }
+    return true;
+}
+
+// The operands a condition tests for None: `x`, `!x`, `x == None`,
+// `x != None`, through && and ||. `x == y` with y not None tests nothing.
+void none_tested_operands(const Expr& e, std::vector<const Expr*>& out) {
+    const Expr& s = strip_casts(e);
+    if ((s.kind == ExprKind::And || s.kind == ExprKind::Or) && s.kids.size() == 2) {
+        none_tested_operands(*s.kids[0], out);
+        none_tested_operands(*s.kids[1], out);
+        return;
+    }
+    if (s.kind == ExprKind::Unary && s.op == "!" && s.kids.size() == 1) {
+        none_tested_operands(*s.kids[0], out);
+        return;
+    }
+    if (s.kind == ExprKind::Binary && (s.op == "==" || s.op == "!=") && s.kids.size() == 2) {
+        const Expr& a = strip_casts(*s.kids[0]);
+        const Expr& b = strip_casts(*s.kids[1]);
+        auto is_none = [](const Expr& x) { return x.kind == ExprKind::Lit && x.lit.type == ValueType::None; };
+        if (is_none(b)) out.push_back(&a);
+        else if (is_none(a)) out.push_back(&b);
+        return;
+    }
+    if (s.kind == ExprKind::Var || s.kind == ExprKind::Call) out.push_back(&s);
+}
+
+// A condition was evaluated. Every variable in it counts as tested (as
+// before). A None-prone call counts only when the condition tests it for None,
+// and so does the plugin behind a tested GetFormFromFile result.
+void none_note_tested(const Ctx& c, NoneState& ns, const Expr& cond) {
+    std::set<StrIdx> tested;
+    vars_in(cond, tested);
+    for (StrIdx t : tested) ns.checked.insert(t);
+    std::vector<const Expr*> operands;
+    none_tested_operands(cond, operands);
+    for (const Expr* e : operands) {
+        const Expr* producer = nullptr;
+        if (e->kind == ExprKind::Var) {
+            auto it = ns.nullable.find(e->name);
+            if (it != ns.nullable.end()) producer = it->second;
+        } else if (none_prone(*e, c)) {
+            producer = e;
+            ns.callsTested.push_back(e);
+        }
+        if (!producer) continue;
+        const std::string p = plugin_of(*producer, c);
+        if (!p.empty()) ns.pluginsSeen.insert(p);
+    }
 }
 
 void none_deref_in_expr(Ctx& c, const FnView& v, const FnContext& fc, NoneState& ns, const Expr& e, bool& stop);
@@ -744,12 +829,41 @@ void none_check_base(Ctx& c, const FnView& v, const FnContext& fc, NoneState& ns
         if (it == ns.nullable.end() || ns.checked.count(b.name)) return;
         const NoneProne* np = none_prone(*it->second, c);
         const std::string reason = np ? np->reason : "it has nothing to return";
-        c.report(v, user.ip ? user.ip : it->second->ip, kNoneDeref,
-                 fc.display_name(b.name) + " comes from " + call_spelling(*it->second, c) + ", which returns None when " + reason +
-                     "; test it before " + what + " on it.");
+        const std::string plugin = plugin_of(*it->second, c);
+        if (!plugin.empty() && ns.pluginsSeen.count(plugin)) {
+            Severity info = Severity::Info;
+            c.report(v, user.ip ? user.ip : it->second->ip, kNoneDeref,
+                     fc.display_name(b.name) + " comes from " + call_spelling(*it->second, c) + "; another form from " + plugin +
+                         " was tested first, so the plugin is loaded, and this one is None only if that version of the plugin lacks it; test it before " +
+                         what + " on it.",
+                     &info);
+        } else {
+            c.report(v, user.ip ? user.ip : it->second->ip, kNoneDeref,
+                     fc.display_name(b.name) + " comes from " + call_spelling(*it->second, c) + ", which returns None when " + reason +
+                         "; test it before " + what + " on it.");
+        }
         ns.nullable.erase(it);  // one finding per value
     } else if (const NoneProne* np = none_prone(b, c)) {
         if (ns.pluginsChecked.count(plugin_of(b, c))) return;
+        Severity info = Severity::Info;
+        for (const Expr* t : ns.callsTested) {
+            if (t != &b && same_expr(*t, b)) {
+                c.report(v, user.ip, kNoneDeref,
+                         call_spelling(b, c) + " was tested for None but is called again here, and could differ the second time; keep the first result in a variable and use that before " +
+                             what + " on it.",
+                         &info);
+                return;
+            }
+        }
+        const std::string plugin = plugin_of(b, c);
+        if (!plugin.empty() && ns.pluginsSeen.count(plugin)) {
+            c.report(v, user.ip, kNoneDeref,
+                     call_spelling(b, c) + ": another form from " + plugin +
+                         " was tested first, so the plugin is loaded, and this one is None only if that version of the plugin lacks it; keep it in a variable and test it before " +
+                         what + " on it.",
+                     &info);
+            return;
+        }
         c.report(v, user.ip, kNoneDeref,
                  call_spelling(b, c) + " returns None when " + np->reason + "; keep the result in a variable and test it before " + what + " on it.");
     }
@@ -761,9 +875,7 @@ void none_deref_in_expr(Ctx& c, const FnView& v, const FnContext& fc, NoneState&
     if (e.kind == ExprKind::And || e.kind == ExprKind::Or) {
         if (e.kids.size() == 2) {
             none_deref_in_expr(c, v, fc, ns, *e.kids[0], stop);
-            std::set<StrIdx> guard;
-            vars_in(*e.kids[0], guard);
-            for (StrIdx g : guard) ns.checked.insert(g);
+            none_note_tested(c, ns, *e.kids[0]);
             none_deref_in_expr(c, v, fc, ns, *e.kids[1], stop);
         }
         return;
@@ -806,9 +918,7 @@ void none_deref_walk(Ctx& c, const FnView& v, const FnContext& fc, NoneState& ns
         case StmtKind::While: {
             if (st.rhs) {
                 none_deref_in_expr(c, v, fc, ns, *st.rhs, stop);
-                std::set<StrIdx> tested;
-                vars_in(*st.rhs, tested);
-                for (StrIdx t : tested) ns.checked.insert(t);
+                none_note_tested(c, ns, *st.rhs);
             }
             none_deref_walk(c, v, fc, ns, st.body);
             none_deref_walk(c, v, fc, ns, st.elseBody);

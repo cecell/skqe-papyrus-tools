@@ -1749,7 +1749,9 @@ int cmd_audit(int argc, char** argv) {
             ++failures;
             return;
         }
-        const pex::AuditResult r = pex::audit(s, aopt);
+        pex::AuditOptions local = aopt;
+        if (!it.archive.empty()) local.archiveName = it.archive.stem().u8string();
+        const pex::AuditResult r = pex::audit(s, local);
         functions += r.functions;
         skipped += r.skipped;
         findings += r.findings.size();
