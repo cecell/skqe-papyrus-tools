@@ -105,7 +105,8 @@ def parse_notes(body: str) -> tuple[str, list[str]]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tag", required=True, help="release tag, e.g. v0.90")
-    ap.add_argument("--zip", required=True, type=Path, help="the release zip, uploaded unchanged")
+    ap.add_argument("--zip", required=True, type=Path, help="the release archive (.zip or .tar.gz), uploaded unchanged")
+    ap.add_argument("--name", default=FILE_NAME, help=f"the file's name on the page (default {FILE_NAME!r}); one file per platform")
     ap.add_argument("--notes", required=True, type=Path, help="the release notes (Markdown)")
     ap.add_argument("--dry-run", action="store_true", help="read only: show what would be uploaded")
     a = ap.parse_args()
@@ -114,17 +115,22 @@ def main() -> int:
     data = a.zip.read_bytes()
     sha = hashlib.sha256(data).hexdigest()
     summary, changelog = parse_notes(a.notes.read_text(encoding="utf-8"))
-    note = f"{summary} SHA-256 of this zip: {sha}."
+    kind = "zip" if a.zip.suffix.lower() == ".zip" else "archive"
+    tail = f" SHA-256 of this {kind}: {sha}."
+    # Nexus refuses a file note over 255 characters (HTTP 422): the summary gives way, the hash stays.
+    room = 255 - len(tail)
+    note = (summary if len(summary) <= room else summary[: room - 3].rstrip() + "...") + tail
 
     mod_id = call("GET", f"{V3}/games/{GAME}/mods/{MOD}")["data"]["id"]
     groups = call("GET", f"{V3}/mods/{mod_id}/files")["data"]["mod_files"]
-    named = [g for g in groups if g.get("name") == FILE_NAME]
+    named = [g for g in groups if g.get("name") == a.name]
     if len(named) > 1:
-        raise SystemExit(f"{len(named)} files are named {FILE_NAME!r} on the page")
-    # A lone file is the one to update under any name, so renaming the project keeps its history.
-    if len(groups) == 1:
+        raise SystemExit(f"{len(named)} files are named {a.name!r} on the page")
+    # The main file, when it is the lone file, is updated under any name, so renaming the
+    # project keeps its history. Another name (another platform) is a file of its own.
+    if a.name == FILE_NAME and len(groups) == 1:
         named = groups
-    if groups and not named:
+    if a.name == FILE_NAME and groups and not named:
         raise SystemExit(f"the page has files but none named {FILE_NAME!r}: {[g.get('name') for g in groups]}")
     group = named[0]["id"] if named else None
     versions = call("GET", f"{V3}/mod-files/{group}/versions")["data"]["versions"] if group else []
@@ -164,7 +170,7 @@ def main() -> int:
             time.sleep(2)
         else:
             raise SystemExit(f"upload {uid} never became available")
-        fields = {"upload_id": uid, "name": FILE_NAME, "version": version, "description": note, "file_category": "main",
+        fields = {"upload_id": uid, "name": a.name, "version": version, "description": note, "file_category": "main",
                   "show_requirements_pop_up": False, "allow_mod_manager_download": True, "update_mod_version": True}
         if group:
             call("POST", f"{V3}/mod-files/{group}/versions", dict(fields, archive_existing_file=True))

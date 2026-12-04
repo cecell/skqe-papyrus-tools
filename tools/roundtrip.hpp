@@ -399,7 +399,7 @@ inline int run_roundtrip(const RoundtripOptions& o, const std::vector<Item>& ite
                                  low.find("unable to find") != std::string::npos ||
                                  low.find("cannot be found") != std::string::npos ||
                                  low.find("could not be found") != std::string::npos ||
-                                 low.find("no viable alternative") == std::string::npos && low.find("not a function or does not exist") != std::string::npos;
+                                 (low.find("no viable alternative") == std::string::npos && low.find("not a function or does not exist") != std::string::npos);
             if (e.category.empty()) {
                 e.category = !memberNote.empty() ? "incomplete closure" : missing ? "missing import" : "compile error";
                 e.detail = (memberNote.empty() ? "" : memberNote + " | compile: ") + (line.empty() ? "(no message)" : line);

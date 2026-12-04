@@ -348,7 +348,6 @@ struct Options {
     std::vector<std::string> inputs;
 };
 
-int help();
 int print_help(const std::string& only, bool json);
 
 bool parse(int argc, char** argv, int from, Options& o, const char* cmd) {
@@ -3024,8 +3023,6 @@ int print_help(const std::string& only, bool json) {
     return 0;
 }
 
-int help() { return print_help(std::string(), false); }
-
 }  // namespace
 
 // --- "Open with": pex.exe <file.pex> and nothing else -----------------------------
@@ -3084,7 +3081,7 @@ int open_with(const std::string& arg) {
         std::printf("Press Enter to close.");
         std::fflush(stdout);
         char line[8];
-        (void)std::fgets(line, sizeof line, stdin);
+        if (!std::fgets(line, sizeof line, stdin)) line[0] = 0;
     }
     return rc;
 }

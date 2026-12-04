@@ -99,6 +99,21 @@ To decompile a script without a command prompt, open the `.pex` with `pex.exe` (
 Open with, or drag the file onto the exe): the source lands next to it as `<name>.psc`, and it
 asks before overwriting one that exists.
 
+### Linux
+
+Get `pex-<version>-linux-x64.tar.gz` from the same places, unpack it (`tar xzf pex-*-linux-x64.tar.gz`)
+and run `./pex` from a terminal. It is one file with its C++ runtime built in: it needs glibc 2.38 or
+newer and nothing else (`ldd --version` shows yours; Ubuntu 24.04 and Arch have it). It is built and
+tested on Ubuntu 24.04 and run on Arch; it has not been tried on a Steam Deck yet. Every command works as on
+Windows and gives the same output, apart from the `check` modes that run Bethesda's own compiler and
+assembler, which are Windows programs.
+
+Where the game is: pex looks in Steam's libraries (`~/.steam/steam`, `~/.local/share/Steam`, the
+Flatpak's, and every library `libraryfolders.vdf` lists) and reads `plugins.txt` and the game's INIs
+from its Proton prefix (`steamapps/compatdata/489830/pfx/...`). File names in Data are matched in any
+case, as the game does. A Data folder or load order elsewhere (GOG through Heroic or Lutris, a copy of
+the game) is given with the Data folder as the input and `--load-order <plugins.txt>`.
+
 ## Use
 
 ```cpp
@@ -238,13 +253,23 @@ nothing in the normal workflow calls a compiler.
 build.cmd [Debug|Release]
 ```
 
-MSVC 14.44 (pinned by the script), Ninja, CMake 3.21+. Unit tests run as part
-of the build. Elsewhere: `cmake -B build && cmake --build build && ctest --test-dir build`.
+MSVC 14.44 (pinned by the script, and CMake refuses another MSVC), Ninja, CMake 3.21+. Unit tests
+run as part of the build.
+
+Linux (Ubuntu 24.04 with gcc 13, the release compiler):
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build && ctest --test-dir build
+```
+
+Dependencies are fetched at pinned commits (bsa-reader, skqe); nothing comes from the system beyond the
+compiler and its C library.
 
 ## Releases
 
 A version tag runs `.github/workflows/release.yml`, which builds, tests, packages, hashes and scans on
-GitHub's runners, publishes the release, and uploads the same zip to Nexus Mods. To release:
+GitHub's runners (Windows and Linux), publishes the release, and uploads the same files to Nexus Mods,
+the Windows zip as the main file and the Linux tar.gz as a file of its own. To release:
 
 1. Set the version in `CMakeLists.txt` and `kVersion` in `include/papyrus/pex.hpp` (the build refuses
    to configure if they differ).

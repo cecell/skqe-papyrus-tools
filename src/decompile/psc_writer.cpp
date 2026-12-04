@@ -471,7 +471,7 @@ private:
         line(depth, "; DECOMPILE FAILED: " + std::string(e.what()) + " at instruction " + std::to_string(e.ip));
         line(depth, ";/");
         for (size_t ip = 0; ip < f.code.size(); ++ip) {
-            char buf[16];
+            char buf[32];
             std::snprintf(buf, sizeof buf, "%4zu: ", ip);
             line(depth, std::string(buf) + format_instruction(m_s, f.code[ip], ip));
         }

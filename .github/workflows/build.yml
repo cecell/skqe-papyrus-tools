@@ -1,5 +1,6 @@
-# Builds the library, pex.exe and the unit tests (hand-built valid and damaged
-# scripts, no game data) with the same MSVC toolset as local builds. The corpus
+# Builds the library, pex and the unit tests (hand-built valid and damaged
+# scripts, no game data) on Windows with the same MSVC toolset as local builds,
+# and on Ubuntu 24.04 with gcc 13, the Linux release compiler. The corpus
 # checks (byte-exact rewrite, assembler and compiler round trips) need Skyrim's
 # Data folder and the official Papyrus compiler, so they run locally.
 
@@ -37,3 +38,31 @@ jobs:
         with:
           name: pex
           path: build/pex.exe
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+          g++ --version | head -1
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+          build/pex --help > /dev/null
+
+      - name: Check the binary is portable
+        run: |
+          set -euo pipefail
+          if ldd build/pex | grep -v -E 'linux-vdso|libc\.so|libm\.so|ld-linux'; then
+            echo "pex needs libraries beyond the C library"; exit 1
+          fi
+          echo "pex needs $(objdump -T build/pex | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1) or newer" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pex-linux
+          path: build/pex
