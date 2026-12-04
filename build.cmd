@@ -1,6 +1,6 @@
 @echo off
 rem Configure, build and test with MSVC 14.44 + Ninja. Run from any shell:
-rem   cmd /c C:\projects\skqe-papyrus-decompiler\build.cmd [Debug|Release]
+rem   cmd /c build.cmd [Debug|Release]
 setlocal
 set CFG=%~1
 if "%CFG%"=="" set CFG=Release

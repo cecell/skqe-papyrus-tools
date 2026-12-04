@@ -32,7 +32,7 @@ V1 = "https://api.nexusmods.com/v1"
 GAME = "skyrimspecialedition"
 MOD = "198554"
 FILE_NAME = "Papyrus Manager Compiler Decompiler"
-UA = "skqe-papyrus-decompiler-release/1.0"
+UA = "skqe-papyrus-tools-release/1.0"
 SKIP_SECTIONS = ("upgrading", "verification")
 
 
