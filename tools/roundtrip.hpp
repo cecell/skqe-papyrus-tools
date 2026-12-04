@@ -124,7 +124,7 @@ inline int run_roundtrip(const RoundtripOptions& o, const std::vector<Item>& ite
         }
     }
     flags = fs::absolute(flags, ec);
-    const fs::path work = o.work.empty() ? fs::temp_directory_path(ec) / ("pex-roundtrip-" + std::to_string(::_getpid())) : o.work;
+    const fs::path work = o.work.empty() ? fs::temp_directory_path(ec) / ("pex-roundtrip-" + std::to_string(pextool::current_pid())) : o.work;
     const fs::path srcDir = work / "src";   // shared mode: the one import folder
     const fs::path depDir = work / "deps";  // per-script mode: one decompiled file per distinct compiled script
     const fs::path impDir = work / "imp";   // per-script mode: one import folder per script

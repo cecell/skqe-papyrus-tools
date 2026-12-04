@@ -3,6 +3,7 @@
 #include "out_patch.hpp"
 
 #include "archive_patch.hpp"
+#include "ci_path.hpp"
 #include "papyrus/pex.hpp"
 
 #include "asset_build.h"  // skqe: PlanArchives
@@ -29,6 +30,9 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "advapi32.lib")
+#else
+#include <cstdlib>
+#include <regex>
 #endif
 
 namespace pextool {
@@ -375,25 +379,107 @@ const char* game_folder_name(GameStore store) { return store == GameStore::Gog ?
 
 }  // namespace
 
-fs::path default_plugins_txt(GameStore store) {
+#ifndef _WIN32
+namespace {
+
+constexpr const char* kSteamAppId = "489830";
+
+std::string read_all(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+// The values of one key in a Valve KeyValues (.vdf/.acf) text, unescaped.
+std::vector<std::string> vdf_values(const std::string& text, const std::string& key) {
+    std::vector<std::string> out;
+    const std::regex re("\"" + key + "\"\\s+\"((?:[^\"\\\\]|\\\\.)*)\"", std::regex::icase);
+    for (std::sregex_iterator it(text.begin(), text.end(), re), end; it != end; ++it) {
+        std::string v = (*it)[1].str(), u;
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (v[i] == '\\' && i + 1 < v.size()) ++i;
+            u += v[i];
+        }
+        out.push_back(u);
+    }
+    return out;
+}
+
+// Steam's library folders, each once (symlinks resolved): Steam's own folders
+// (native and Flatpak) and every path their libraryfolders.vdf lists.
+std::vector<fs::path> steam_libraries() {
+    std::vector<fs::path> out;
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) return out;
+    const fs::path h(home);
+    const fs::path roots[] = {h / ".steam" / "steam", h / ".steam" / "root", h / ".local" / "share" / "Steam",
+                              h / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam"};
+    auto add = [&](const fs::path& lib) {
+        std::error_code ec;
+        if (!fs::is_directory(lib / "steamapps", ec)) return;
+        const fs::path c = fs::weakly_canonical(lib, ec);
+        const fs::path key = ec ? lib : c;
+        if (std::find(out.begin(), out.end(), key) == out.end()) out.push_back(key);
+    };
+    for (const fs::path& r : roots) {
+        add(r);
+        for (const std::string& p : vdf_values(read_all(r / "steamapps" / "libraryfolders.vdf"), "path")) add(fs::u8path(p));
+    }
+    return out;
+}
+
+// The game's Proton prefix (".../compatdata/489830/pfx"): next to the Data folder's
+// own steamapps when it is in a library, otherwise the first library that has one.
+fs::path proton_prefix(const fs::path& data) {
+    std::error_code ec;
+    if (!data.empty()) {
+        const fs::path d = fs::weakly_canonical(data, ec);
+        const fs::path steamapps = (ec ? data : d).parent_path().parent_path().parent_path();
+        const fs::path pfx = steamapps / "compatdata" / kSteamAppId / "pfx";
+        if (fs::is_directory(pfx, ec)) return pfx;
+    }
+    for (const fs::path& lib : steam_libraries()) {
+        const fs::path pfx = lib / "steamapps" / "compatdata" / kSteamAppId / "pfx";
+        if (fs::is_directory(pfx, ec)) return pfx;
+    }
+    return fs::path();
+}
+
+}  // namespace
+#endif
+
+const char* game_records_name() {
 #ifdef _WIN32
+    return "the registry";
+#else
+    return "Steam's library folders";
+#endif
+}
+
+fs::path default_plugins_txt(GameStore store, const fs::path& data) {
+#ifdef _WIN32
+    (void)data;
     const wchar_t* local = _wgetenv(L"LOCALAPPDATA");
     if (!local || !*local) return fs::path();
     return fs::path(local) / game_folder_name(store) / "plugins.txt";
 #else
-    (void)store;
-    return fs::path();
+    if (store == GameStore::Gog) return fs::path();
+    const fs::path pfx = proton_prefix(data);
+    if (pfx.empty()) return fs::path();
+    return ci_resolve(pfx, fs::path("drive_c") / "users" / "steamuser" / "AppData" / "Local" / game_folder_name(store) / "plugins.txt");
 #endif
 }
 
-fs::path game_ini_dir(GameStore store) {
+fs::path game_ini_dir(GameStore store, const fs::path& data) {
     fs::path out;
 #ifdef _WIN32
+    (void)data;
     PWSTR documents = nullptr;
     if (SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents) == S_OK) out = fs::path(documents) / "My Games" / game_folder_name(store);
     CoTaskMemFree(documents);
 #else
-    (void)store;
+    if (store == GameStore::Gog) return out;
+    const fs::path pfx = proton_prefix(data);
+    if (!pfx.empty()) out = ci_resolve(pfx, fs::path("drive_c") / "users" / "steamuser" / "Documents" / "My Games" / game_folder_name(store));
 #endif
     return out;
 }
@@ -408,12 +494,14 @@ fs::path choose_data_folder(const std::vector<std::pair<std::string, fs::path>>&
         if (fs::is_directory(data, ec)) found.emplace_back(where, data);
     }
     if (found.empty()) {
-        why = looked.empty() ? "the registry has no record of it" : "the registry names an install with no Data folder (" + looked + ")";
+        why = looked.empty() ? std::string(game_records_name()) + " have no record of it"
+                             : std::string(game_records_name()) + " name an install with no Data folder (" + looked + ")";
         return fs::path();
     }
     for (const auto& f : found) {
         if (lower(f.second.u8string()) != lower(found[0].second.u8string())) {
-            why = "the registry names two installs: " + found[0].first + " has " + found[0].second.u8string() + ", " + f.first + " has " + f.second.u8string();
+            why = std::string(game_records_name()) + " name two installs: " + found[0].first + " has " + found[0].second.u8string() + ", " + f.first +
+                  " has " + f.second.u8string();
             return fs::path();
         }
     }
@@ -493,8 +581,14 @@ void read_game_records(InstallList& steam, InstallList& gog) {
         RegCloseKey(games);
     }
 #else
-    (void)steam;
-    (void)gog;
+    (void)gog;  // GOG on Linux (Heroic, Lutris) has no common place: give the Data folder
+    for (const fs::path& lib : steam_libraries()) {
+        const std::string manifest = read_all(lib / "steamapps" / (std::string("appmanifest_") + kSteamAppId + ".acf"));
+        if (manifest.empty()) continue;
+        for (const std::string& dir : vdf_values(manifest, "installdir")) {
+            steam.emplace_back("Steam library " + lib.u8string(), ci_resolve(lib / "steamapps" / "common", fs::u8path(dir)));
+        }
+    }
 #endif
 }
 
@@ -550,7 +644,7 @@ std::vector<std::string> every_listed_plugin(const fs::path& data, const fs::pat
     std::error_code ec;
     const fs::path parent = fs::absolute(data, ec).lexically_normal().parent_path();
     const fs::path game = parent.has_filename() ? parent : parent.parent_path();
-    for (std::string& n : listed_plugin_names(game / "Skyrim.ccc")) names.push_back(std::move(n));
+    for (std::string& n : listed_plugin_names(ci_resolve(game, "Skyrim.ccc"))) names.push_back(std::move(n));
     for (std::string& n : listed_plugin_names(pluginsTxt)) names.push_back(std::move(n));
     std::map<std::string, std::string> onDisk;  // lower -> as spelled in Data
     for (fs::directory_iterator it(data, ec), end; !ec && it != end; it.increment(ec)) {
@@ -602,7 +696,7 @@ bool plan_archives(const fs::path& data, const fs::path& pluginsTxt, const std::
     // do not model: stop rather than name a winner that may be wrong.
     for (const std::string& plugin : order) {
         const size_t dot = plugin.rfind('.');
-        const fs::path ini = data / fs::u8path(plugin.substr(0, dot) + ".ini");
+        const fs::path ini = ci_resolve(data, fs::u8path(plugin.substr(0, dot) + ".ini"));
         if (fs::exists(ini, ec) && lower(read_text(ini)).find("sresourcearchive") != std::string::npos) {
             why = ini.filename().u8string() + " changes the archive lists, so the winning archives cannot be established";
             return false;
@@ -618,7 +712,7 @@ bool plan_archives(const fs::path& data, const fs::path& pluginsTxt, const std::
     std::set<std::string> loadedNames;
     for (const skqe::assets::ArchiveLoad& a : plan) {
         ArchivePlan::Loaded l;
-        l.path = data / fs::u8path(a.name);
+        l.path = ci_resolve(data, fs::u8path(a.name));
         l.rank = a.rank;
         l.loadedBy = a.loadedBy;
         l.plugin = a.plugin;

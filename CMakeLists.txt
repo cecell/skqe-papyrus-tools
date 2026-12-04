@@ -71,7 +71,8 @@ if(SKQE_PAPYRUS_BUILD_TOOLS)
     # skqe's catalog (patterns.json) built into pex.exe, so audit --fills needs
     # no file beside it. A patterns.json found on disk (SKQE_DATA, or next to
     # the exe) still wins over the built-in copy.
-    set(SKQE_EMBED_DATA ON CACHE BOOL "" FORCE)
+    option(SKQE_PAPYRUS_EMBED_SKQE_DATA "Build skqe's patterns.json into pex (off: pex reads it from SKQE_DATA or next to the exe)" ON)
+    set(SKQE_EMBED_DATA ${SKQE_PAPYRUS_EMBED_SKQE_DATA} CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(bsa_reader skqe_lib)
     # skqe registers its test ("unit") whether or not it is the top project; it
     # is not built here, and skqe's own repo runs it. ctest applies this to every
@@ -107,6 +108,11 @@ if(SKQE_PAPYRUS_BUILD_TOOLS)
         target_compile_options(pex PRIVATE -Wall -Wextra -Wpedantic)
         find_package(Threads REQUIRED)
         target_link_libraries(pex PRIVATE Threads::Threads)
+        if(PROJECT_IS_TOP_LEVEL AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # The shipped tool carries its C++ runtime, so one build runs on any
+            # distro with glibc 2.39 or newer (Ubuntu 24.04, SteamOS, Arch).
+            target_link_options(pex PRIVATE -static-libstdc++ -static-libgcc)
+        endif()
     endif()
 endif()
 

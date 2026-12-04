@@ -15,11 +15,23 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <process.h>
 #else
 #include <cstdio>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace pextool {
+
+// This process's id, for unique scratch folder names.
+inline long current_pid() {
+#ifdef _WIN32
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
 
 struct RunResult {
     bool started = false;
@@ -102,7 +114,8 @@ inline RunResult run(const std::filesystem::path& exe, const std::vector<std::st
     char chunk[4096];
     size_t n;
     while ((n = fread(chunk, 1, sizeof chunk, p)) > 0) r.output.append(chunk, n);
-    r.exitCode = pclose(p);
+    const int status = pclose(p);
+    r.exitCode = (status != -1 && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
     return r;
 }
 #endif

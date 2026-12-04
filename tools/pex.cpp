@@ -4,6 +4,7 @@
 // arguments.
 // SPDX-License-Identifier: GPL-3.0-only
 #include "archive_patch.hpp"
+#include "ci_path.hpp"
 #include "inputs.hpp"
 #include "out_patch.hpp"
 #include "papyrus/analysis.hpp"
@@ -189,8 +190,9 @@ commands
                                The game is found through
                                the registry, Steam's install, else GOG's, and
                                plugins.txt in %LOCALAPPDATA%\Skyrim Special Edition,
-                               or that name plus GOG; if either cannot be found it
-                               refuses and says why. Changes nothing in Data. For each script the game
+                               or that name plus GOG; on Linux, through Steam's
+                               libraries and the game's Proton prefix. If either
+                               cannot be found it refuses and says why. Changes nothing in Data. For each script the game
                                would load, the one winning copy gets the changes
                                and is written to <folder>\scripts\, to package
                                and install as a mod. A copy already in <folder>
@@ -282,8 +284,8 @@ commands
                                this full text
 
   pex.exe <file.pex> alone (Explorer's "Open with", or a file dragged onto the
-  exe) decompiles it to <name>.psc in the same folder and asks before
-  overwriting an existing one.
+  exe; on Linux `pex <file.pex>` or a file manager's Open With) decompiles it to
+  <name>.psc in the same folder and asks before overwriting an existing one.
 
   For json and asm, --out is a file for one script and a directory for many
   (one <name>.json / <name>.pas each); without it one script goes to stdout.
@@ -890,7 +892,7 @@ fs::path find_tool(const Options& o, const char* exe, const char* forWhat, bool 
 
 fs::path make_work_dir(const Options& o) {
     std::error_code ec;
-    fs::path work = o.work.empty() ? fs::temp_directory_path(ec) / ("pex-check-" + std::to_string(::_getpid()))
+    fs::path work = o.work.empty() ? fs::temp_directory_path(ec) / ("pex-check-" + std::to_string(pextool::current_pid()))
                                    : fs::u8path(o.work);
     fs::create_directories(work, ec);
     if (ec) {
@@ -1698,7 +1700,7 @@ int cmd_audit(int argc, char** argv) {
         // the installed game.
         std::error_code ec;
         fs::path data = o.data.empty() ? fs::path() : fs::u8path(o.data);
-        if (data.empty() && !o.inputs.empty() && fs::is_regular_file(fs::u8path(o.inputs[0]) / "Skyrim.esm", ec)) data = fs::u8path(o.inputs[0]);
+        if (data.empty() && !o.inputs.empty() && fs::is_regular_file(pextool::ci_resolve(fs::u8path(o.inputs[0]), "Skyrim.esm"), ec)) data = fs::u8path(o.inputs[0]);
         pextool::GameStore store = pextool::GameStore::Steam;
         if (data.empty()) {
             pextool::GameInstall game;
@@ -1712,7 +1714,7 @@ int cmd_audit(int argc, char** argv) {
         } else {
             store = pextool::store_of_data(data);
         }
-        const fs::path plugins = o.loadOrder.empty() ? pextool::default_plugins_txt(store) : fs::u8path(o.loadOrder);
+        const fs::path plugins = o.loadOrder.empty() ? pextool::default_plugins_txt(store, data) : fs::u8path(o.loadOrder);
         if (plugins.empty() || !fs::is_regular_file(plugins, ec)) {
             std::fprintf(stderr, "audit --fills: cannot find plugins.txt%s%s; give it with --load-order <file>\n", plugins.empty() ? "" : " at ",
                          plugins.u8string().c_str());
@@ -2088,8 +2090,15 @@ bool resolve_game_paths(Options& o) {
         store = pextool::store_of_data(fs::u8path(o.inputs[0]));
     }
     const bool gog = store == pextool::GameStore::Gog;
-    if (gog) {
-        const fs::path iniDir = pextool::game_ini_dir(store);
+#ifdef _WIN32
+    // Steam's INI folder is always searched (ini_search_dirs); GOG's is added.
+    const bool addIniDir = gog;
+#else
+    // Under Proton the INIs are in the game's Wine prefix, found from Data.
+    const bool addIniDir = true;
+#endif
+    if (addIniDir) {
+        const fs::path iniDir = pextool::game_ini_dir(store, fs::u8path(o.inputs[0]));
         if (!iniDir.empty()) o.iniDirs.push_back(iniDir.u8string());
     }
     if (!o.loadOrder.empty()) {
@@ -2099,13 +2108,20 @@ bool resolve_game_paths(Options& o) {
         }
         return true;
     }
-    const fs::path plugins = pextool::default_plugins_txt(store);
+    const fs::path plugins = pextool::default_plugins_txt(store, fs::u8path(o.inputs[0]));
     if (plugins.empty() || !fs::is_regular_file(plugins, ec)) {
         std::fprintf(stderr,
                      "Cannot find plugins.txt at %s, where the %s version of Skyrim SE/AE keeps it.\n"
                      "Nothing was done: the load order decides which copy of a script wins, and it will not guess.\n"
                      "Has the game been run on this account? If plugins.txt is somewhere else, give it with --load-order <file>.\n",
-                     plugins.empty() ? "%LOCALAPPDATA% (LOCALAPPDATA is not set)" : plugins.u8string().c_str(), gog ? "GOG" : "Steam");
+                     plugins.empty() ?
+#ifdef _WIN32
+                                     "%LOCALAPPDATA% (LOCALAPPDATA is not set)"
+#else
+                                     "the game's Proton prefix (none found; run the game once through Steam)"
+#endif
+                                     : plugins.u8string().c_str(),
+                     gog ? "GOG" : "Steam");
         return false;
     }
     o.loadOrder = plugins.u8string();

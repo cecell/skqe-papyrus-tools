@@ -1,6 +1,7 @@
 // In-archive FormID patching (see archive_patch.hpp).
 // SPDX-License-Identifier: GPL-3.0-only
 #include "archive_patch.hpp"
+#include "ci_path.hpp"
 
 #include "bsa/reader.hpp"
 
@@ -1066,7 +1067,7 @@ bool extract_target(const fs::path& archive, const std::string& entryPath, fs::p
     std::string rest = entryPath.substr(kPrefix);
     if (rest.find("..") != std::string::npos || rest[0] == '\\' || rest[0] == '/') return false;
     std::replace(rest.begin(), rest.end(), '\\', '/');
-    out = archive.parent_path() / "Scripts" / fs::u8path(rest);
+    out = ci_resolve(archive.parent_path(), fs::path("Scripts") / fs::u8path(rest));
     return true;
 }
 
@@ -1276,9 +1277,35 @@ bool find_running_processes(const std::vector<std::string>& names, std::vector<s
     CloseHandle(snapshot);
     return true;
 #else
-    (void)names;
-    why = "listing processes is not implemented on this platform";
-    return false;
+    // /proc/<pid>: a Windows program under Wine or Proton shows its .exe name as
+    // the last part of argv[0] (with / or \ separators); comm is cut at 15 bytes.
+    auto lower = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        return s;
+    };
+    std::set<std::string> wanted;
+    for (const std::string& n : names) wanted.insert(lower(n));
+    std::error_code ec;
+    fs::directory_iterator it("/proc", ec), end;
+    if (ec) {
+        why = "cannot list the running processes (/proc: " + ec.message() + ")";
+        return false;
+    }
+    for (; !ec && it != end; it.increment(ec)) {
+        const std::string pid = it->path().filename().string();
+        if (pid.empty() || !std::all_of(pid.begin(), pid.end(), [](unsigned char c) { return std::isdigit(c); })) continue;
+        std::ifstream f(it->path() / "cmdline", std::ios::binary);
+        std::string argv0;
+        std::getline(f, argv0, '\0');
+        const size_t cut = argv0.find_last_of("/\\");
+        std::string exe = cut == std::string::npos ? argv0 : argv0.substr(cut + 1);
+        if (exe.empty()) {
+            std::ifstream c(it->path() / "comm");
+            std::getline(c, exe);
+        }
+        if (!exe.empty() && wanted.count(lower(exe))) found.push_back(exe + " (process " + pid + ")");
+    }
+    return true;
 #endif
 }
 

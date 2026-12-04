@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "archive_patch.hpp"
 #include "out_patch.hpp"
+#include "ci_path.hpp"
 
 #include "bsa/reader.hpp"
 #include "papyrus/analysis.hpp"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -182,6 +184,9 @@ static void spit(const fs::path& p, const Bytes& b) {
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
     f.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
 }
+#ifndef _WIN32
+static void spit(const fs::path& p, const std::string& text) { spit(p, Bytes(text.begin(), text.end())); }
+#endif
 static std::string slurp_text(const fs::path& p) {
     const Bytes b = slurp(p);
     return std::string(b.begin(), b.end());
@@ -834,6 +839,60 @@ static void test_extract(const fs::path& base) {
     CHECK(skip_reason_code("stored compressed, and there is a different copy in z.bsa: x") == "other-copy");
 }
 
+#ifndef _WIN32
+// --- Linux: Steam libraries, the Proton prefix, case-insensitive names ---------
+
+static void test_linux_paths(const fs::path& base) {
+    const fs::path home = base / "home";
+    const fs::path steam = home / ".local" / "share" / "Steam";
+    const fs::path lib2 = base / "Games" / "SteamLibrary";
+    fs::create_directories(steam / "steamapps");
+    fs::create_directories(lib2 / "steamapps" / "common" / "Skyrim Special Edition" / "Data");
+    fs::create_directories(home / ".steam");
+    std::error_code ec;
+    fs::create_directory_symlink(steam, home / ".steam" / "steam", ec);  // as Steam makes it
+    spit(steam / "steamapps" / "libraryfolders.vdf",
+         "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"" + steam.string() + "\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"" +
+             lib2.string() + "\"\n\t}\n}\n");
+    spit(lib2 / "steamapps" / "appmanifest_489830.acf",
+         "\"AppState\"\n{\n\t\"appid\"\t\t\"489830\"\n\t\"installdir\"\t\t\"Skyrim Special Edition\"\n}\n");
+    const fs::path local = lib2 / "steamapps" / "compatdata" / "489830" / "pfx" / "drive_c" / "users" / "steamuser" / "AppData" / "Local" /
+                           "Skyrim Special Edition";
+    fs::create_directories(local);
+    spit(local / "plugins.txt", "*Mod.esp\r\n");
+    const fs::path docs = lib2 / "steamapps" / "compatdata" / "489830" / "pfx" / "drive_c" / "users" / "steamuser" / "Documents" / "My Games" /
+                          "Skyrim Special Edition";
+    fs::create_directories(docs);
+
+    const char* was = std::getenv("HOME");
+    const std::string saved = was ? was : "";
+    setenv("HOME", home.c_str(), 1);
+    GameInstall g;
+    std::string why;
+    CHECK(find_game(g, why));  // the same library through two paths is one install
+    const fs::path data = fs::weakly_canonical(lib2 / "steamapps" / "common" / "Skyrim Special Edition" / "Data");
+    CHECK(fs::weakly_canonical(g.data) == data);
+    CHECK(g.store == GameStore::Steam);
+    CHECK(fs::weakly_canonical(default_plugins_txt(GameStore::Steam, g.data)) == fs::weakly_canonical(local / "plugins.txt"));
+    CHECK(fs::weakly_canonical(default_plugins_txt(GameStore::Steam)) == fs::weakly_canonical(local / "plugins.txt"));
+    CHECK(fs::weakly_canonical(game_ini_dir(GameStore::Steam, g.data)) == fs::weakly_canonical(docs));
+    CHECK(default_plugins_txt(GameStore::Gog, g.data).empty());
+    setenv("HOME", (base / "nobody").c_str(), 1);
+    why.clear();
+    CHECK(!find_game(g, why) && contains(why, "Steam's library folders"));
+    setenv("HOME", saved.c_str(), 1);
+
+    // Names in any case.
+    fs::create_directories(base / "Data" / "scripts");
+    spit(base / "Data" / "scripts" / "MyScript.pex", "x");
+    spit(base / "Data" / "skyrim.esm", "x");
+    CHECK(ci_resolve(base / "Data", "Skyrim.esm") == base / "Data" / "skyrim.esm");
+    CHECK(ci_resolve(base / "Data", fs::path("Scripts") / "myscript.PEX") == base / "Data" / "scripts" / "MyScript.pex");
+    CHECK(ci_resolve(base / "Data", fs::path("Scripts") / "New.pex") == base / "Data" / "scripts" / "New.pex");
+    CHECK(ci_resolve(base / "Data", fs::path("Missing") / "x.pex") == base / "Data" / "Missing" / "x.pex");
+}
+#endif
+
 // --- the game must not be running ----------------------------------------------
 
 static void test_game_check(const char* argv0) {
@@ -1383,11 +1442,11 @@ static void test_find_game(const fs::path& base) {
     CHECK(!pick_game({{"Bethesda", a}, {"Steam", b}}, {}, g, why));
     CHECK(contains(why, "two installs"));
 
+#ifdef _WIN32
     // GOG's folders have a name of their own.
     CHECK(contains(game_ini_dir(GameStore::Gog).u8string(), "Skyrim Special Edition GOG"));
     CHECK(!contains(game_ini_dir(GameStore::Steam).u8string(), " GOG"));
 
-#ifdef _WIN32
     // plugins.txt comes from %LOCALAPPDATA%, whatever that is, and if it is not
     // set there is no default to fall back on.
     const wchar_t* was = _wgetenv(L"LOCALAPPDATA");
@@ -1541,6 +1600,9 @@ int main(int, char** argv) {
     test_update(dir);
     test_find_game(dir);
     test_game_check(argv[0]);
+#ifndef _WIN32
+    test_linux_paths(dir / "linux");
+#endif
     test_pairs(dir);
     test_log();
     fs::remove_all(dir, ec);

@@ -53,10 +53,18 @@ enum class GameStore { Steam, Gog };
 // %LOCALAPPDATA%\Skyrim Special Edition\plugins.txt, or Skyrim Special Edition
 // GOG for that version. Empty when %LOCALAPPDATA% is not set. Does not check it
 // exists: the game reads only its own, so another is never used in its place.
-std::filesystem::path default_plugins_txt(GameStore store = GameStore::Steam);
+// On Linux the game runs under Proton, and the same folders are inside its Wine
+// prefix: <library>/steamapps/compatdata/489830/pfx/drive_c/users/steamuser/...,
+// found from the Data folder (when it is in a Steam library) or from Steam's
+// libraries. GOG under Linux has no known place: empty.
+std::filesystem::path default_plugins_txt(GameStore store = GameStore::Steam, const std::filesystem::path& data = {});
 
 // Documents\My Games\<the same folder name>. Empty when it cannot be found.
-std::filesystem::path game_ini_dir(GameStore store);
+std::filesystem::path game_ini_dir(GameStore store, const std::filesystem::path& data = {});
+
+// Where the records come from, for messages: "the registry" on Windows, Steam's
+// library folders on Linux.
+const char* game_records_name();
 
 // Decides on a Data folder from the install folders found: (where it was found,
 // install folder). One with no Data folder under it does not count, since a
@@ -74,9 +82,11 @@ struct GameInstall {
 bool pick_game(const std::vector<std::pair<std::string, std::filesystem::path>>& steam,
                const std::vector<std::pair<std::string, std::filesystem::path>>& gog, GameInstall& out, std::string& why);
 
-// Looks in the registry. Steam: Bethesda's key, and Steam's entry for the app
-// named Skyrim Special Edition. GOG: its Bethesda key, and GOG's entry for the
-// game by name. False with the reason when it cannot settle on one Data folder.
+// Windows: looks in the registry. Steam: Bethesda's key, and Steam's entry for
+// the app named Skyrim Special Edition. GOG: its Bethesda key, and GOG's entry for
+// the game by name. Linux: Steam's libraries (~/.steam/steam, ~/.local/share/Steam
+// and the Flatpak's, plus every folder libraryfolders.vdf lists) that hold app
+// 489830's manifest. False with the reason when it cannot settle on one Data folder.
 bool find_game(GameInstall& out, std::string& why);
 
 // Which version a Data folder given by hand belongs to: GOG if GOG's records name

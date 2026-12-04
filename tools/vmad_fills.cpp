@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "vmad_fills.hpp"
+#include "ci_path.hpp"
 
 #include "data_files.h"      // skqe: ReadDataFile
 #include "db_build.h"        // skqe: LoadOrder
@@ -35,7 +36,9 @@ std::string lowered(std::string s) {
 void collect(const skqe::Value& v, std::map<std::string, std::set<std::string>>& out, size_t& entries) {
     if (v.kind() != skqe::Value::Kind::List) return;
     const auto& it = v.Items();
-    static const std::set<std::string> kStatus = {"Local", "Inherited", "Removed", "Inherited and Removed"};
+    // Script status names: before skqe 858c86a, and the Creation Kit's names after it.
+    static const std::set<std::string> kStatus = {"Local",         "Inherited",                    "Removed",               "Inherited and Removed",
+                                                  "Added locally", "Inherited and edited locally", "Inherited from parent", "Inherited and deleted locally"};
     if (it.size() >= 4 && it[0].kind() == skqe::Value::Kind::String && it[1].kind() == skqe::Value::Kind::String &&
         kStatus.count(it[1].AsString()) && it[3].kind() == skqe::Value::Kind::List) {
         ++entries;
@@ -44,7 +47,10 @@ void collect(const skqe::Value& v, std::map<std::string, std::set<std::string>>&
             if (p.kind() != skqe::Value::Kind::List || p.Items().size() < 3) continue;
             const auto& pi = p.Items();
             if (pi[0].kind() != skqe::Value::Kind::String) continue;
-            if (pi[2].kind() == skqe::Value::Kind::String && pi[2].AsString().find("Removed") != std::string::npos) continue;
+            // A removed property ("Removed", or "Inherited and cleared locally" from skqe 858c86a on).
+            if (pi[2].kind() == skqe::Value::Kind::String &&
+                (pi[2].AsString().find("Removed") != std::string::npos || pi[2].AsString().find("cleared") != std::string::npos))
+                continue;
             props.insert(lowered(pi[0].AsString()));
         }
         return;
@@ -99,7 +105,7 @@ bool load_vmad_fills(const fs::path& data, const fs::path& pluginsTxt, unsigned 
             const size_t i = next++;
             if (i >= order.size()) break;
             std::string perr;
-            std::unique_ptr<skqe::Plugin> p = skqe::Plugin::Open((data / fs::u8path(order[i])).wstring(), catalog, &perr);
+            std::unique_ptr<skqe::Plugin> p = skqe::Plugin::Open(pextool::ci_resolve(data, fs::u8path(order[i])).wstring(), catalog, &perr);
             if (!p) {
                 std::lock_guard<std::mutex> lk(mu);
                 failed.push_back(order[i] + ": " + perr);
