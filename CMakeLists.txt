@@ -78,13 +78,16 @@ if(SKQE_PAPYRUS_BUILD_TOOLS)
     # Only the library is built, not its tool or tests.
     FetchContent_Declare(skqe_lib
         GIT_REPOSITORY https://github.com/cecell/skyrim-query-engine.git
-        GIT_TAG 0533846686176ac5f84121fb603bc20e8ac66c2e  # v0.98.1 (2026-12-04): builds on Linux; data files built in
+        GIT_TAG 3023e4783937d9e5fcdeeea962768ea61b788556  # main, 2026-12-04: v0.98.1 plus SKQE_EMBED_DATA_FILES
         EXCLUDE_FROM_ALL)
     # skqe's catalog (patterns.json) built into pex.exe, so audit --fills needs
     # no file beside it. A patterns.json found on disk (SKQE_DATA, or next to
     # the exe) still wins over the built-in copy.
     option(SKQE_PAPYRUS_EMBED_SKQE_DATA "Build skqe's patterns.json into pex (off: pex reads it from SKQE_DATA or next to the exe)" ON)
     set(SKQE_EMBED_DATA ${SKQE_PAPYRUS_EMBED_SKQE_DATA} CACHE BOOL "" FORCE)
+    # Only the catalog: pex reads no other skqe data file, and the rest (SQL
+    # templates, tag lists) would add half a megabyte of text to pex.exe.
+    set(SKQE_EMBED_DATA_FILES patterns.json CACHE STRING "" FORCE)
     FetchContent_MakeAvailable(bsa_reader skqe_lib)
     # skqe registers its test ("unit") whether or not it is the top project; it
     # is not built here, and skqe's own repo runs it. ctest applies this to every
