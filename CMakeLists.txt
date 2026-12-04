@@ -18,6 +18,18 @@ if(PROJECT_IS_TOP_LEVEL AND MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
+# The release compilers (shared docs/TOOLCHAIN.md): MSVC 14.44 (cl 19.44.x) on
+# Windows, Ubuntu 24.04's gcc 13 on Linux. A wrong MSVC stops here; on Linux
+# the compiler is shown, since other compilers are welcome for checks.
+option(SKQE_PAPYRUS_ANY_COMPILER "Allow an MSVC other than 14.44 (cl 19.44.x)" OFF)
+if(PROJECT_IS_TOP_LEVEL)
+    if(MSVC AND NOT SKQE_PAPYRUS_ANY_COMPILER AND NOT CMAKE_CXX_COMPILER_VERSION MATCHES "^19\.44\.")
+        message(FATAL_ERROR "cl ${CMAKE_CXX_COMPILER_VERSION} is not the 14.44 toolset (19.44.x): run vcvars64.bat -vcvars_ver=14.44, "
+                            "or pass -DSKQE_PAPYRUS_ANY_COMPILER=ON for a build that is not a release")
+    endif()
+    message(STATUS "pex compiler: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+endif()
+
 # The library: model, reader, writer, views and analyses. No dependencies.
 add_library(skqe_papyrus STATIC
     src/pex_model.cpp
