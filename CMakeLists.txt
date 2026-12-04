@@ -78,7 +78,7 @@ if(SKQE_PAPYRUS_BUILD_TOOLS)
     # Only the library is built, not its tool or tests.
     FetchContent_Declare(skqe_lib
         GIT_REPOSITORY https://github.com/cecell/skyrim-query-engine.git
-        GIT_TAG a4a20bfdf953d51cf34364ab53f69d1e72e176d1  # main, 2026-12-04: builds on Linux; data files built in
+        GIT_TAG 0533846686176ac5f84121fb603bc20e8ac66c2e  # v0.98.1 (2026-12-04): builds on Linux; data files built in
         EXCLUDE_FROM_ALL)
     # skqe's catalog (patterns.json) built into pex.exe, so audit --fills needs
     # no file beside it. A patterns.json found on disk (SKQE_DATA, or next to
