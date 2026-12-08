@@ -13,7 +13,7 @@
 # detection doesn't stop the release, because unsigned exes draw machine-learning false positives;
 # the results go in the GitHub release notes and the run summary, and not in the Nexus file notes.
 # Nexus gets two files: the Windows zip under the page's main file, and the Linux tar.gz as a file
-# of its own.
+# of its own (as a zip: Nexus accepts no .tar.gz).
 #
 # The unit tests run here. The corpus checks (round trips against Bethesda's tools over every
 # script of a game install) need the game and run locally before a release.
@@ -132,6 +132,8 @@ jobs:
           cp build/pex README.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
           cp -r LICENSES "$stage/"
           tar -C stage -czf "dist/pex-$VERSION-linux-x64.tar.gz" --owner=0 --group=0 "pex-$VERSION-linux-x64"
+          # Nexus takes no .tar.gz; a zip made here keeps pex executable for unzip.
+          (cd stage && zip -qr -X "../dist/pex-$VERSION-linux-x64.zip" "pex-$VERSION-linux-x64")
           cp build/pex dist/pex
 
       - name: Attest build provenance
@@ -141,6 +143,7 @@ jobs:
           subject-path: |
             dist/pex
             dist/pex-*-linux-x64.tar.gz
+            dist/pex-*-linux-x64.zip
 
       - uses: actions/upload-artifact@v5
         with:
@@ -267,5 +270,5 @@ jobs:
         run: |
           dry=(); if [ "$PUBLISH" != "true" ]; then dry=(--dry-run); fi
           python3 tools/nexus_release.py --tag "v$VERSION" --zip "dist/pex-$VERSION.zip" --notes dist-notes.md "${dry[@]}"
-          python3 tools/nexus_release.py --tag "v$VERSION" --zip "dist/pex-$VERSION-linux-x64.tar.gz" --notes dist-notes.md \
+          python3 tools/nexus_release.py --tag "v$VERSION" --zip "dist/pex-$VERSION-linux-x64.zip" --notes dist-notes.md \
             --name "Papyrus Manager Compiler Decompiler (Linux)" "${dry[@]}"
