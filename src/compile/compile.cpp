@@ -236,6 +236,23 @@ bool load_flags(std::string_view text, std::vector<UserFlagDef>& out, std::strin
     return true;
 }
 
+// --- file times ---------------------------------------------------------------
+
+uint64_t file_modified(const fs::path& path) {
+    using std::chrono::duration_cast, std::chrono::microseconds, std::chrono::seconds;
+    std::error_code ec;
+    const fs::file_time_type t = fs::last_write_time(path, ec);
+    if (ec) return 0;
+    // C++17 does not say where the file clock starts (1601, 1970 and 2174 are all
+    // in use), but it is a whole number of seconds from 1970. Reading both clocks
+    // and rounding gives that number; using the difference as read would put a
+    // file saved on a whole second into the second before it now and then.
+    static const seconds kEpoch = std::chrono::round<seconds>(
+        duration_cast<microseconds>(std::chrono::system_clock::now().time_since_epoch()) -
+        duration_cast<microseconds>(fs::file_time_type::clock::now().time_since_epoch()));
+    return static_cast<uint64_t>((std::chrono::floor<seconds>(t.time_since_epoch()) + kEpoch).count());
+}
+
 // --- folder resolver ----------------------------------------------------------
 
 namespace {
@@ -259,19 +276,10 @@ public:
             out.text.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
             out.name = it->second.stem().string();
             out.path = it->second.string();
-            std::error_code ec;
-            const auto t = fs::last_write_time(it->second, ec);
-            out.modified = ec ? 0 : file_time_to_unix(t);
+            out.modified = file_modified(it->second);
             return true;
         }
         return false;
-    }
-
-    static uint64_t file_time_to_unix(fs::file_time_type t) {
-        // Portable enough: assume the file clock's epoch is the system clock's (MSVC: not; see below).
-        const auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-            t - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
-        return static_cast<uint64_t>(std::chrono::system_clock::to_time_t(sctp));
     }
 
 private:

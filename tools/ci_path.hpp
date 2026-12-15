@@ -1,7 +1,7 @@
 // File names in Skyrim's Data folder are case-insensitive: the game, plugins.txt,
 // Skyrim.ccc, the INIs and mod authors spell the same file in different cases.
-// Windows does not care; Linux file systems do. ci_resolve finds the file as it
-// is spelled on disk.
+// Windows does not care; Linux file systems do, and macOS volumes can be made
+// either way. ci_resolve finds the file as it is spelled on disk.
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
@@ -10,6 +10,10 @@
 #include <filesystem>
 #include <string>
 #include <system_error>
+
+#ifdef __APPLE__
+#include "platform/platform.h"  // skqe: NameOnDisk
+#endif
 
 namespace pextool {
 
@@ -23,7 +27,9 @@ inline std::filesystem::path ci_resolve(const std::filesystem::path& base, const
 #else
     std::error_code ec;
     fs::path full = base / rel;
+#ifndef __APPLE__
     if (fs::exists(full, ec)) return full;
+#endif
     auto lower = [](std::string s) {
         std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
         return s;
@@ -32,6 +38,14 @@ inline std::filesystem::path ci_resolve(const std::filesystem::path& base, const
     bool missing = false;  // once a component is missing, the rest cannot be found
     for (const fs::path& part : rel) {
         fs::path next = cur / part;
+#ifdef __APPLE__
+        // A volume that ignores case opens the file however it is spelled, so the
+        // volume is asked for the stored name.
+        if (!missing && part != "." && part != ".." && part != "/" && !part.empty()) {
+            const std::wstring stored = skqe::platform::NameOnDisk(next);
+            if (!stored.empty()) next = cur / fs::u8path(skqe::platform::ToUtf8(stored));
+        }
+#endif
         if (!missing && !fs::exists(next, ec)) {
             const std::string want = lower(part.u8string());
             bool found = false;

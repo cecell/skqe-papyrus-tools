@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)  # PROJECT_IS_TOP_LEVEL
-project(skqe_papyrus VERSION 0.97 LANGUAGES CXX)
+project(skqe_papyrus VERSION 0.98 LANGUAGES CXX)
 
 # The version above is the one place to change it for a release (release.yml
 # reads it). The library's kVersion must say the same, or nothing configures.
@@ -19,8 +19,9 @@ if(PROJECT_IS_TOP_LEVEL AND MSVC)
 endif()
 
 # The release compilers (shared docs/TOOLCHAIN.md): MSVC 14.44 (cl 19.44.x) on
-# Windows, Ubuntu 24.04's gcc 13 on Linux. A wrong MSVC stops here; on Linux
-# the compiler is shown, since other compilers are welcome for checks.
+# Windows, Ubuntu 24.04's gcc 13 on Linux (x86-64 and ARM64), Apple clang on
+# macOS. A wrong MSVC stops here; elsewhere the compiler is shown, since other
+# compilers are welcome for checks.
 option(SKQE_PAPYRUS_ANY_COMPILER "Allow an MSVC other than 14.44 (cl 19.44.x)" OFF)
 if(PROJECT_IS_TOP_LEVEL)
     if(MSVC AND NOT SKQE_PAPYRUS_ANY_COMPILER AND NOT CMAKE_CXX_COMPILER_VERSION MATCHES "^19\.44\.")
@@ -78,8 +79,17 @@ if(SKQE_PAPYRUS_BUILD_TOOLS)
     # Only the library is built, not its tool or tests.
     FetchContent_Declare(skqe_lib
         GIT_REPOSITORY https://github.com/cecell/skyrim-query-engine.git
-        GIT_TAG 3023e4783937d9e5fcdeeea962768ea61b788556  # main, 2026-12-04: v0.98.1 plus SKQE_EMBED_DATA_FILES
+        GIT_TAG 45374bb943f3b5a3c224e9459faab1153d7647e8  # main, 2026-12-13: v0.98.1 plus the macOS and Linux ARM64 port
         EXCLUDE_FROM_ALL)
+    # skqe reads scripts with this project's library and fetches it for that. Here
+    # that library is the one above (target skqe::papyrus), so the fetch is
+    # answered with this source folder, and nothing in it is configured again.
+    FetchContent_Declare(skqe_papyrus
+        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+        SOURCE_SUBDIR do-not-configure)
+    # pex uses none of these parts of skqe.
+    set(SKQE_PG OFF CACHE STRING "" FORCE)
+    set(SKQE_MIMALLOC OFF CACHE STRING "" FORCE)
     # skqe's catalog (patterns.json) built into pex.exe, so audit --fills needs
     # no file beside it. A patterns.json found on disk (SKQE_DATA, or next to
     # the exe) still wins over the built-in copy.
@@ -88,7 +98,12 @@ if(SKQE_PAPYRUS_BUILD_TOOLS)
     # Only the catalog: pex reads no other skqe data file, and the rest (SQL
     # templates, tag lists) would add half a megabyte of text to pex.exe.
     set(SKQE_EMBED_DATA_FILES patterns.json CACHE STRING "" FORCE)
+    # skqe turns this project's tool and tests off in the cache, for the copy it
+    # would fetch: the choice made here is put back.
+    set(_pex_build_tests ${SKQE_PAPYRUS_BUILD_TESTS})
     FetchContent_MakeAvailable(bsa_reader skqe_lib)
+    set(SKQE_PAPYRUS_BUILD_TOOLS ON CACHE BOOL "Build the pex command line program" FORCE)
+    set(SKQE_PAPYRUS_BUILD_TESTS ${_pex_build_tests} CACHE BOOL "Build and register the unit tests" FORCE)
     # skqe registers its test ("unit") whether or not it is the top project; it
     # is not built here, and skqe's own repo runs it. ctest applies this to every
     # test of that name, so no test here may be called unit.
@@ -96,7 +111,8 @@ if(SKQE_PAPYRUS_BUILD_TOOLS)
         set_property(TEST unit DIRECTORY ${skqe_lib_BINARY_DIR} PROPERTY DISABLED TRUE)
     endif()
 
-    add_executable(pex tools/pex.cpp tools/archive_patch.cpp tools/out_patch.cpp tools/vmad_fills.cpp)
+    set(_pex_platform tools/platform_common.cpp tools/platform_win.cpp tools/platform_posix.cpp)
+    add_executable(pex tools/pex.cpp tools/archive_patch.cpp tools/out_patch.cpp tools/vmad_fills.cpp ${_pex_platform})
     if(WIN32)
         enable_language(RC)
         # Icon and version block. The version comes from project(), as a
@@ -142,7 +158,7 @@ if(SKQE_PAPYRUS_BUILD_TESTS)
     add_test(NAME papyrus_unit COMMAND skqe_papyrus_tests)
     if(SKQE_PAPYRUS_BUILD_TOOLS)
         # Needs bsa-reader, which only the tool links.
-        add_executable(skqe_archive_patch_tests tests/test_archive_patch.cpp tools/archive_patch.cpp tools/out_patch.cpp)
+        add_executable(skqe_archive_patch_tests tests/test_archive_patch.cpp tools/archive_patch.cpp tools/out_patch.cpp ${_pex_platform})
         target_link_libraries(skqe_archive_patch_tests PRIVATE skqe::papyrus bsa::reader skqe)
         target_include_directories(skqe_archive_patch_tests PRIVATE tools)
         if(MSVC)

@@ -405,14 +405,20 @@ std::vector<std::string> vdf_values(const std::string& text, const std::string& 
 }
 
 // Steam's library folders, each once (symlinks resolved): Steam's own folders
-// (native and Flatpak) and every path their libraryfolders.vdf lists.
+// (native and Flatpak) and every path their libraryfolders.vdf lists. Steam for
+// macOS does not install the game, so there it is found only in a library that
+// came from another system.
 std::vector<fs::path> steam_libraries() {
     std::vector<fs::path> out;
     const char* home = std::getenv("HOME");
     if (!home || !*home) return out;
     const fs::path h(home);
+#ifdef __APPLE__
+    const fs::path roots[] = {h / "Library" / "Application Support" / "Steam"};
+#else
     const fs::path roots[] = {h / ".steam" / "steam", h / ".steam" / "root", h / ".local" / "share" / "Steam",
                               h / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam"};
+#endif
     auto add = [&](const fs::path& lib) {
         std::error_code ec;
         if (!fs::is_directory(lib / "steamapps", ec)) return;

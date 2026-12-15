@@ -56,14 +56,15 @@ enum class GameStore { Steam, Gog };
 // On Linux the game runs under Proton, and the same folders are inside its Wine
 // prefix: <library>/steamapps/compatdata/489830/pfx/drive_c/users/steamuser/...,
 // found from the Data folder (when it is in a Steam library) or from Steam's
-// libraries. GOG under Linux has no known place: empty.
+// libraries. GOG under Linux has no known place: empty. macOS has no Proton, and
+// a Wine bottle can be anywhere: empty, unless Data is in a library with a prefix.
 std::filesystem::path default_plugins_txt(GameStore store = GameStore::Steam, const std::filesystem::path& data = {});
 
 // Documents\My Games\<the same folder name>. Empty when it cannot be found.
 std::filesystem::path game_ini_dir(GameStore store, const std::filesystem::path& data = {});
 
 // Where the records come from, for messages: "the registry" on Windows, Steam's
-// library folders on Linux.
+// library folders on Linux and macOS.
 const char* game_records_name();
 
 // Decides on a Data folder from the install folders found: (where it was found,

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "archive_patch.hpp"
 #include "ci_path.hpp"
+#include "platform.hpp"
 
 #include "bsa/reader.hpp"
 
@@ -17,125 +18,12 @@
 #include <string_view>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <tlhelp32.h>
-#else
-#include <cerrno>
-#include <fcntl.h>
-#include <unistd.h>
-#endif
-
 namespace pextool {
 
 namespace fs = std::filesystem;
 namespace pex = papyrus::pex;
 
 namespace {
-
-// --- a file opened for positioned reads and writes ---------------------------
-
-class RwFile {
-public:
-    RwFile() = default;
-    RwFile(const RwFile&) = delete;
-    RwFile& operator=(const RwFile&) = delete;
-    ~RwFile() { close(); }
-
-    // On Windows other readers may stay, but the open fails while another
-    // program holds the file without sharing writes, rather than changing the
-    // bytes underneath it.
-    bool open(const fs::path& path, bool create, std::string& why) {
-#ifdef _WIN32
-        m_h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                          create ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (m_h == INVALID_HANDLE_VALUE) {
-            const DWORD e = GetLastError();
-            why = "cannot open for writing (Windows error " + std::to_string(e) + ")";
-            if (e == ERROR_SHARING_VIOLATION) why += "; another program holds it open, is the game or a manager running?";
-            if (e == ERROR_ACCESS_DENIED) why += "; the file is read-only or the folder is protected";
-            return false;
-        }
-#else
-        m_fd = ::open(path.c_str(), create ? (O_RDWR | O_CREAT) : O_RDWR, 0644);
-        if (m_fd < 0) {
-            why = "cannot open for writing (errno " + std::to_string(errno) + ")";
-            return false;
-        }
-#endif
-        return true;
-    }
-
-    bool size(uint64_t& out) const {
-#ifdef _WIN32
-        LARGE_INTEGER n;
-        if (!GetFileSizeEx(m_h, &n)) return false;
-        out = static_cast<uint64_t>(n.QuadPart);
-        return true;
-#else
-        const off_t end = ::lseek(m_fd, 0, SEEK_END);
-        if (end < 0) return false;
-        out = static_cast<uint64_t>(end);
-        return true;
-#endif
-    }
-
-    bool read_at(uint64_t offset, void* data, size_t n) const {
-#ifdef _WIN32
-        OVERLAPPED ov{};
-        ov.Offset = static_cast<DWORD>(offset);
-        ov.OffsetHigh = static_cast<DWORD>(offset >> 32);
-        DWORD got = 0;
-        return ReadFile(m_h, data, static_cast<DWORD>(n), &got, &ov) && got == n;
-#else
-        return ::pread(m_fd, data, n, static_cast<off_t>(offset)) == static_cast<ssize_t>(n);
-#endif
-    }
-
-    bool write_at(uint64_t offset, const void* data, size_t n) {
-#ifdef _WIN32
-        OVERLAPPED ov{};
-        ov.Offset = static_cast<DWORD>(offset);
-        ov.OffsetHigh = static_cast<DWORD>(offset >> 32);
-        DWORD put = 0;
-        return WriteFile(m_h, data, static_cast<DWORD>(n), &put, &ov) && put == n;
-#else
-        return ::pwrite(m_fd, data, n, static_cast<off_t>(offset)) == static_cast<ssize_t>(n);
-#endif
-    }
-
-    // To the disk, not just the OS cache.
-    bool flush() {
-#ifdef _WIN32
-        return FlushFileBuffers(m_h) != 0;
-#else
-        return ::fsync(m_fd) == 0;
-#endif
-    }
-
-    void close() {
-#ifdef _WIN32
-        if (m_h != INVALID_HANDLE_VALUE) CloseHandle(m_h);
-        m_h = INVALID_HANDLE_VALUE;
-#else
-        if (m_fd >= 0) ::close(m_fd);
-        m_fd = -1;
-#endif
-    }
-
-private:
-#ifdef _WIN32
-    HANDLE m_h = INVALID_HANDLE_VALUE;
-#else
-    int m_fd = -1;
-#endif
-};
 
 // --- small helpers -------------------------------------------------------------
 
@@ -172,13 +60,7 @@ bool from_hex(std::string_view s, std::vector<uint8_t>& out) {
 }
 
 std::string utc_now() {
-    const std::time_t t = std::time(nullptr);
-    std::tm tm{};
-#ifdef _WIN32
-    gmtime_s(&tm, &t);
-#else
-    gmtime_r(&t, &tm);
-#endif
+    const std::tm tm = utc_time(std::time(nullptr));
     char buf[32];
     std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
     return buf;
@@ -1249,64 +1131,18 @@ bool write_verified_script(const fs::path& target, const std::vector<uint8_t>& b
 
 bool find_running_processes(const std::vector<std::string>& names, std::vector<std::string>& found, std::string& why) {
     found.clear();
-#ifdef _WIN32
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) {
-        why = "cannot list the running processes (Windows error " + std::to_string(GetLastError()) + ")";
-        return false;
-    }
-    std::set<std::wstring> wanted;
-    for (const std::string& n : names) {
-        std::wstring w = fs::u8path(n).wstring();
-        std::transform(w.begin(), w.end(), w.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
-        wanted.insert(std::move(w));
-    }
-    PROCESSENTRY32W entry{};
-    entry.dwSize = sizeof entry;
-    bool more = Process32FirstW(snapshot, &entry) != 0;
-    if (!more && GetLastError() != ERROR_NO_MORE_FILES) {
-        why = "cannot list the running processes (Windows error " + std::to_string(GetLastError()) + ")";
-        CloseHandle(snapshot);
-        return false;
-    }
-    for (; more; more = Process32NextW(snapshot, &entry) != 0) {
-        std::wstring w = entry.szExeFile;
-        std::transform(w.begin(), w.end(), w.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
-        if (wanted.count(w)) found.push_back(fs::path(entry.szExeFile).u8string() + " (process " + std::to_string(entry.th32ProcessID) + ")");
-    }
-    CloseHandle(snapshot);
-    return true;
-#else
-    // /proc/<pid>: a Windows program under Wine or Proton shows its .exe name as
-    // the last part of argv[0] (with / or \ separators); comm is cut at 15 bytes.
     auto lower = [](std::string s) {
-        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         return s;
     };
+    std::vector<RunningProcess> running;
+    if (!list_processes(running, why)) return false;
     std::set<std::string> wanted;
     for (const std::string& n : names) wanted.insert(lower(n));
-    std::error_code ec;
-    fs::directory_iterator it("/proc", ec), end;
-    if (ec) {
-        why = "cannot list the running processes (/proc: " + ec.message() + ")";
-        return false;
-    }
-    for (; !ec && it != end; it.increment(ec)) {
-        const std::string pid = it->path().filename().string();
-        if (pid.empty() || !std::all_of(pid.begin(), pid.end(), [](unsigned char c) { return std::isdigit(c); })) continue;
-        std::ifstream f(it->path() / "cmdline", std::ios::binary);
-        std::string argv0;
-        std::getline(f, argv0, '\0');
-        const size_t cut = argv0.find_last_of("/\\");
-        std::string exe = cut == std::string::npos ? argv0 : argv0.substr(cut + 1);
-        if (exe.empty()) {
-            std::ifstream c(it->path() / "comm");
-            std::getline(c, exe);
-        }
-        if (!exe.empty() && wanted.count(lower(exe))) found.push_back(exe + " (process " + pid + ")");
+    for (const RunningProcess& p : running) {
+        if (wanted.count(lower(p.name))) found.push_back(p.name + " (process " + std::to_string(p.pid) + ")");
     }
     return true;
-#endif
 }
 
 bool verify_game_not_running(std::string& why) {

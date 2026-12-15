@@ -58,6 +58,9 @@ struct SourceFile {
     uint64_t modified = 0;  // time_t of the file, for the debug info; 0 = unknown
 };
 
+// A file's last change as a time_t, for SourceFile::modified; 0 when it cannot be read.
+uint64_t file_modified(const std::filesystem::path& path);
+
 // Finds the source of a script by name for imports and the parent chain.
 class SourceResolver {
 public:

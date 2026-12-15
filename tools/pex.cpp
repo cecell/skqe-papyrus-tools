@@ -7,6 +7,7 @@
 #include "ci_path.hpp"
 #include "inputs.hpp"
 #include "out_patch.hpp"
+#include "platform.hpp"
 #include "papyrus/analysis.hpp"
 #include "papyrus/assemble.hpp"
 #include "papyrus/audit.hpp"
@@ -191,7 +192,8 @@ commands
                                the registry, Steam's install, else GOG's, and
                                plugins.txt in %LOCALAPPDATA%\Skyrim Special Edition,
                                or that name plus GOG; on Linux, through Steam's
-                               libraries and the game's Proton prefix. If either
+                               libraries and the game's Proton prefix; on macOS,
+                               give <Data> and --load-order. If either
                                cannot be found it refuses and says why. Changes nothing in Data. For each script the game
                                would load, the one winning copy gets the changes
                                and is written to <folder>\scripts\, to package
@@ -441,13 +443,7 @@ bool collect_resolve(const Options& o, std::vector<pextool::Item>& items) {
 
 std::string format_time(uint64_t t) {
     if (t == 0) return "0";
-    std::time_t tt = static_cast<std::time_t>(t);
-    std::tm tm{};
-#ifdef _WIN32
-    gmtime_s(&tm, &tt);
-#else
-    gmtime_r(&tt, &tm);
-#endif
+    const std::tm tm = pextool::utc_time(static_cast<std::time_t>(t));
     char buf[40];
     std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S UTC", &tm);
     return buf;
@@ -1139,13 +1135,7 @@ psc::SourceFile read_source(const fs::path& p) {
     src.text.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     src.name = p.stem().string();
     src.path = p.string();
-    std::error_code ec;
-    const auto t = fs::last_write_time(p, ec);
-    if (!ec) {
-        const auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-            t - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
-        src.modified = static_cast<uint64_t>(std::chrono::system_clock::to_time_t(sctp));
-    }
+    src.modified = psc::file_modified(p);
     return src;
 }
 
@@ -2112,12 +2102,20 @@ bool resolve_game_paths(Options& o) {
         std::fprintf(stderr,
                      "Cannot find plugins.txt at %s, where the %s version of Skyrim SE/AE keeps it.\n"
                      "Nothing was done: the load order decides which copy of a script wins, and it will not guess.\n"
+#ifdef __APPLE__
+                     "On macOS it is inside the Wine bottle the game runs in: give it with --load-order <file>.\n",
+#else
                      "Has the game been run on this account? If plugins.txt is somewhere else, give it with --load-order <file>.\n",
+#endif
                      plugins.empty() ?
 #ifdef _WIN32
                                      "%LOCALAPPDATA% (LOCALAPPDATA is not set)"
 #else
+#ifdef __APPLE__
+                                     "the game's Proton prefix (macOS has none)"
+#else
                                      "the game's Proton prefix (none found; run the game once through Steam)"
+#endif
 #endif
                                      : plugins.u8string().c_str(),
                      gog ? "GOG" : "Steam");
@@ -3032,28 +3030,16 @@ int print_help(const std::string& only, bool json) {
 // its folder, and asks before overwriting a source that already exists. When
 // the console belongs to this process alone (it was opened for the double
 // click and would vanish with it), the window waits for Enter at the end.
-#ifdef _WIN32
-bool own_console() {
-    DWORD pids[2];
-    return GetConsoleProcessList(pids, 2) == 1;
-}
-bool stdin_is_terminal() { return _isatty(_fileno(stdin)) != 0; }
-#else
-#include <unistd.h>
-bool own_console() { return false; }
-bool stdin_is_terminal() { return isatty(fileno(stdin)) != 0; }
-#endif
-
 int open_with(const std::string& arg) {
     const fs::path file = fs::u8path(arg);
     const fs::path folder = file.parent_path().empty() ? fs::current_path() : file.parent_path();
     const fs::path target = folder / (file.stem().u8string() + ".psc");
-    const bool pause = own_console();
+    const bool pause = pextool::own_console();
     int rc = 0;
     std::error_code ec;
     bool go = true;
     if (fs::exists(target, ec)) {
-        if (!stdin_is_terminal()) {
+        if (!pextool::stdin_is_terminal()) {
             std::fprintf(stderr, "%s exists; not overwritten (no terminal to ask on). Use: pex decompile <file> --out <path>\n",
                          target.u8string().c_str());
             go = false;

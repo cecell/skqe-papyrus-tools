@@ -4,9 +4,8 @@
     python tools/nexus_release.py --tag v0.90 --zip dist/pex-0.90.zip --notes notes.md [--dry-run]
 
 The first upload creates the file on the page; later ones add a version of it, and the old version
-moves to Old files. The page's version number follows the file. The per-file note is the release's
-first line and the zip's SHA-256 (the VirusTotal links are long and stay in the GitHub release
-notes). The changelog comes from the
+moves to Old files. The page's version number follows the file. Every file's note is FILE_NOTE, one
+fixed text; the hashes and the VirusTotal links are in the GitHub release. The changelog comes from the
 release notes: the first line, then each section heading and bullet, with Markdown stripped, except
 the "Upgrading..." and "Verification" sections. The page's own text is never touched. Re-running is
 safe: a version already there isn't uploaded again, and one with changelog entries gets no more.
@@ -33,6 +32,7 @@ GAME = "skyrimspecialedition"
 MOD = "198554"
 FILE_NAME = "Papyrus Manager Compiler Decompiler"
 UA = "skqe-papyrus-tools-release/1.0"
+FILE_NOTE = "New release! Check the changelog here and updated Github wiki pages"
 SKIP_SECTIONS = ("upgrading", "verification")
 
 
@@ -113,13 +113,7 @@ def main() -> int:
 
     version = a.tag[1:] if a.tag.startswith("v") else a.tag
     data = a.zip.read_bytes()
-    sha = hashlib.sha256(data).hexdigest()
-    summary, changelog = parse_notes(a.notes.read_text(encoding="utf-8"))
-    kind = "zip" if a.zip.suffix.lower() == ".zip" else "archive"
-    tail = f" SHA-256 of this {kind}: {sha}."
-    # Nexus refuses a file note over 255 characters (HTTP 422): the summary gives way, the hash stays.
-    room = 255 - len(tail)
-    note = (summary if len(summary) <= room else summary[: room - 3].rstrip() + "...") + tail
+    _, changelog = parse_notes(a.notes.read_text(encoding="utf-8"))
 
     mod_id = call("GET", f"{V3}/games/{GAME}/mods/{MOD}")["data"]["id"]
     groups = call("GET", f"{V3}/mods/{mod_id}/files")["data"]["mod_files"]
@@ -140,7 +134,7 @@ def main() -> int:
 
     print(f"Nexus mod {MOD} (v3 {mod_id}), version {version}, {'file ' + str(group) if group else 'no file yet: the first upload creates it'}")
     print(f"archive: {a.zip.name} ({len(data):,} bytes)")
-    print(f"file note: {note}")
+    print(f"file note: {FILE_NOTE}")
     print("changelog:" + "".join(f"\n  {ln}" for ln in changelog))
     summ = os.environ.get("GITHUB_STEP_SUMMARY")
 
@@ -170,7 +164,7 @@ def main() -> int:
             time.sleep(2)
         else:
             raise SystemExit(f"upload {uid} never became available")
-        fields = {"upload_id": uid, "name": a.name, "version": version, "description": note, "file_category": "main",
+        fields = {"upload_id": uid, "name": a.name, "version": version, "description": FILE_NOTE, "file_category": "main",
                   "show_requirements_pop_up": False, "allow_mod_manager_download": True, "update_mod_version": True}
         if group:
             call("POST", f"{V3}/mod-files/{group}/versions", dict(fields, archive_existing_file=True))

@@ -24,7 +24,7 @@
 
 namespace papyrus::pex {
 
-inline constexpr const char* kVersion = "0.97";
+inline constexpr const char* kVersion = "0.98";
 
 enum class Status {
     Ok = 0,

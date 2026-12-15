@@ -23,6 +23,12 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <sys/utime.h>
+#else
+#include <utime.h>
+#endif
+
 using namespace papyrus::pex;
 namespace fs = std::filesystem;
 
@@ -2110,6 +2116,28 @@ static void test_diff() {
     CHECK(text.find("    line ") != std::string::npos);
 }
 
+// The time a source was saved goes into the compiled script: a file saved on a
+// whole second reads as that second every time.
+static void test_file_modified() {
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "skqe_papyrus_modified_test.psc";
+    { std::ofstream(file) << "Scriptname X\n"; }
+    int wrong = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const std::time_t when = 1700000000 + i;
+#ifdef _WIN32
+        _utimbuf t{when, when};
+        CHECK(_wutime(file.c_str(), &t) == 0);
+#else
+        utimbuf t{when, when};
+        CHECK(utime(file.c_str(), &t) == 0);
+#endif
+        if (papyrus::psc::file_modified(file) != static_cast<uint64_t>(when)) ++wrong;
+    }
+    CHECK(wrong == 0);
+    std::filesystem::remove(file);
+    CHECK(papyrus::psc::file_modified(file) == 0);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--seeds") == 0) {
         write_seeds(argv[2]);
@@ -2127,6 +2155,7 @@ int main(int argc, char** argv) {
     test_compile_rules();
     test_audit();
     test_diff();
+    test_file_modified();
     if (g_failures) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;

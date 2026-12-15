@@ -1,4 +1,4 @@
-# Build to Nexus in one run, for Windows and Linux.
+# Build to Nexus in one run, for Windows, Linux (x86-64 and ARM64) and macOS (Apple silicon).
 #
 #   git tag v0.90 && git push origin v0.90     build, test, package, hash, scan, publish the GitHub
 #                                              release, upload to Nexus Mods (mod 198554)
@@ -7,13 +7,14 @@
 # The tag must match the version in CMakeLists.txt, and release_notes/<version>.md must exist. Its
 # first line and "## " sections become the Nexus changelog. A retry skips what already exists.
 #
-# Windows (MSVC 14.44, windows-2025) and Linux (gcc 13, ubuntu-24.04) build and test in their own
-# jobs. One job then hashes every file, scans them with VirusTotal and writes the release notes; the
+# Windows (MSVC 14.44, windows-2025), Linux (gcc 13, ubuntu-24.04 and ubuntu-24.04-arm) and macOS
+# (Apple clang, macos-15, for macOS 14 or newer) build and test in their own jobs. One job then hashes every file, scans them with VirusTotal and writes the release notes; the
 # files released and uploaded are the ones these jobs built and hashed, unchanged. A VirusTotal
 # detection doesn't stop the release, because unsigned exes draw machine-learning false positives;
 # the results go in the GitHub release notes and the run summary, and not in the Nexus file notes.
-# Nexus gets two files: the Windows zip under the page's main file, and the Linux tar.gz as a file
-# of its own (as a zip: Nexus accepts no .tar.gz).
+# Nexus gets four files: the Windows zip under the page's main file, and the Linux x64, Linux ARM64
+# and macOS zips as files of their own (Nexus accepts no .tar.gz). The macOS program is not signed or
+# notarized: the README and the release notes say how to allow it.
 #
 # The unit tests run here. The corpus checks (round trips against Bethesda's tools over every
 # script of a game install) need the game and run locally before a release.
@@ -98,9 +99,17 @@ jobs:
 
   build-linux:
     needs: build
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.build.outputs.version }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v5
 
@@ -122,37 +131,94 @@ jobs:
             echo "pex needs libraries beyond the C library"; exit 1
           fi
           glibc=$(objdump -T build/pex | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1)
-          echo "pex needs $glibc or newer" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "pex ($ARCH) needs $glibc or newer" | tee -a "$GITHUB_STEP_SUMMARY"
+          # The 2.38 the README promises.
+          if [ "$(printf '%s\n' "${glibc#GLIBC_}" 2.38 | sort -V | tail -1)" != "2.38" ]; then exit 1; fi
 
       - name: Package
         run: |
           set -euo pipefail
-          stage="stage/pex-$VERSION-linux-x64"
+          name="pex-$VERSION-linux-$ARCH"
+          stage="stage/$name"
           mkdir -p "$stage" dist
           cp build/pex README.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
           cp -r LICENSES "$stage/"
-          tar -C stage -czf "dist/pex-$VERSION-linux-x64.tar.gz" --owner=0 --group=0 "pex-$VERSION-linux-x64"
+          tar -C stage -czf "dist/$name.tar.gz" --owner=0 --group=0 "$name"
           # Nexus takes no .tar.gz; a zip made here keeps pex executable for unzip.
-          (cd stage && zip -qr -X "../dist/pex-$VERSION-linux-x64.zip" "pex-$VERSION-linux-x64")
-          cp build/pex dist/pex
+          (cd stage && zip -qr -X "../dist/$name.zip" "$name")
+          # The bare program, as earlier releases had it, is the x86-64 one.
+          if [ "$ARCH" = x64 ]; then cp build/pex dist/pex; fi
 
       - name: Attest build provenance
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: |
-            dist/pex
-            dist/pex-*-linux-x64.tar.gz
-            dist/pex-*-linux-x64.zip
+          subject-path: dist/*
 
       - uses: actions/upload-artifact@v5
         with:
-          name: linux
+          name: linux-${{ matrix.arch }}
+          if-no-files-found: error
+          path: dist/
+
+  build-macos:
+    needs: build
+    runs-on: macos-15
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test
+        run: |
+          set -euo pipefail
+          command -v ninja > /dev/null || brew install ninja
+          clang --version | head -1
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+          build/pex --version
+
+      - name: Check the binary is portable
+        run: |
+          set -euo pipefail
+          # Apple silicon only, macOS 14 or newer, and nothing from outside the system (Homebrew, the build tree).
+          archs=$(lipo -archs build/pex)
+          minos=$(otool -l build/pex | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+          echo "pex: $archs, macOS $minos or newer" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$archs" != "arm64" ]; then echo "pex is not arm64 only"; exit 1; fi
+          if [ "$minos" != "14.0" ]; then echo "pex targets macOS $minos, not 14.0"; exit 1; fi
+          if otool -L build/pex | tail -n +2 | grep -vE '^[[:space:]]*(/usr/lib/|/System/Library/)'; then
+            echo "pex links a library from outside the system"; exit 1
+          fi
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="pex-$VERSION-macos-arm64"
+          stage="stage/$name"
+          mkdir -p "$stage" dist
+          cp build/pex README.md LICENSE THIRD_PARTY_NOTICES.md "$stage/"
+          cp -r LICENSES "$stage/"
+          # No AppleDouble (._name) entries for extended attributes: bsdtar adds them unless told not to.
+          COPYFILE_DISABLE=1 tar --no-mac-metadata -C stage -czf "dist/$name.tar.gz" "$name"
+          if grep -q '/\._' <<< "$(tar -tzf "dist/$name.tar.gz")"; then echo "AppleDouble entries in the tar.gz"; exit 1; fi
+          (cd stage && zip -qr -X "../dist/$name.zip" "$name")
+
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: macos
           if-no-files-found: error
           path: dist/
 
   verify:
-    needs: [build, build-linux]
+    needs: [build, build-linux, build-macos]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.build.outputs.version }}
@@ -193,15 +259,18 @@ jobs:
           }
           $headers = @{ 'x-apikey' = $env:VT_KEY.Trim() }
           $api = 'https://www.virustotal.com/api/v3'
+          # A public API key allows 4 requests a minute.
+          $pause = 16
           $scans = foreach ($f in $files) {
             $id = (Invoke-RestMethod -Method Post "$api/files" -Headers $headers -Form @{ file = $f }).data.id
+            Start-Sleep $pause
             [pscustomobject]@{ File = $f.Name; Sha = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower(); Id = $id; Analysis = $null }
           }
-          # Wait for each analysis (up to 20 minutes in all).
-          $deadline = (Get-Date).AddMinutes(20)
+          # Wait for each analysis (up to 30 minutes in all).
+          $deadline = (Get-Date).AddMinutes(30)
           while (($scans | Where-Object { -not $_.Analysis }) -and (Get-Date) -lt $deadline) {
-            Start-Sleep 30
             foreach ($s in $scans | Where-Object { -not $_.Analysis }) {
+              Start-Sleep $pause
               $a = (Invoke-RestMethod "$api/analyses/$($s.Id)" -Headers $headers).data.attributes
               if ($a.status -eq 'completed') { $s.Analysis = $a }
             }
@@ -272,3 +341,7 @@ jobs:
           python3 tools/nexus_release.py --tag "v$VERSION" --zip "dist/pex-$VERSION.zip" --notes dist-notes.md "${dry[@]}"
           python3 tools/nexus_release.py --tag "v$VERSION" --zip "dist/pex-$VERSION-linux-x64.zip" --notes dist-notes.md \
             --name "Papyrus Manager Compiler Decompiler (Linux)" "${dry[@]}"
+          python3 tools/nexus_release.py --tag "v$VERSION" --zip "dist/pex-$VERSION-linux-arm64.zip" --notes dist-notes.md \
+            --name "Papyrus Manager Compiler Decompiler (Linux ARM64)" "${dry[@]}"
+          python3 tools/nexus_release.py --tag "v$VERSION" --zip "dist/pex-$VERSION-macos-arm64.zip" --notes dist-notes.md \
+            --name "Papyrus Manager Compiler Decompiler (macOS)" "${dry[@]}"

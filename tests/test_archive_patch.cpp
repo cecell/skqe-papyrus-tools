@@ -5,6 +5,7 @@
 #include "archive_patch.hpp"
 #include "out_patch.hpp"
 #include "ci_path.hpp"
+#include "platform.hpp"
 
 #include "bsa/reader.hpp"
 #include "papyrus/analysis.hpp"
@@ -840,11 +841,15 @@ static void test_extract(const fs::path& base) {
 }
 
 #ifndef _WIN32
-// --- Linux: Steam libraries, the Proton prefix, case-insensitive names ---------
+// --- Linux and macOS: Steam libraries, the Proton prefix, case-insensitive names
 
 static void test_linux_paths(const fs::path& base) {
     const fs::path home = base / "home";
+#ifdef __APPLE__
+    const fs::path steam = home / "Library" / "Application Support" / "Steam";
+#else
     const fs::path steam = home / ".local" / "share" / "Steam";
+#endif
     const fs::path lib2 = base / "Games" / "SteamLibrary";
     fs::create_directories(steam / "steamapps");
     fs::create_directories(lib2 / "steamapps" / "common" / "Skyrim Special Edition" / "Data");
@@ -889,6 +894,8 @@ static void test_linux_paths(const fs::path& base) {
     CHECK(ci_resolve(base / "Data", "Skyrim.esm") == base / "Data" / "skyrim.esm");
     CHECK(ci_resolve(base / "Data", fs::path("Scripts") / "myscript.PEX") == base / "Data" / "scripts" / "MyScript.pex");
     CHECK(ci_resolve(base / "Data", fs::path("Scripts") / "New.pex") == base / "Data" / "scripts" / "New.pex");
+    CHECK(ci_resolve(base / "Data", "SKYRIM.ESM") == base / "Data" / "skyrim.esm");
+    CHECK(ci_resolve(base / "Data", fs::path("SCRIPTS") / "MyScript.pex") == base / "Data" / "scripts" / "MyScript.pex");
     CHECK(ci_resolve(base / "Data", fs::path("Missing") / "x.pex") == base / "Data" / "Missing" / "x.pex");
 }
 #endif
@@ -907,6 +914,15 @@ static void test_game_check(const char* argv0) {
     CHECK(found.size() == 1 && contains(found[0], "(process "));
     CHECK(find_running_processes({"no-such-process.exe"}, found, why));
     CHECK(found.empty());
+
+    // The program a command line runs: under Wine, the Windows program.
+    CHECK(program_of({}).empty());
+    CHECK(program_of({"/usr/bin/vim", "SkyrimSE.exe"}) == "vim");
+    CHECK(program_of({"S:\\common\\Skyrim Special Edition\\SkyrimSE.exe"}) == "SkyrimSE.exe");
+    CHECK(program_of({"/opt/wine/bin/wine64-preloader", "C:\\Games\\SkyrimSE.exe", "-x"}) == "SkyrimSE.exe");
+    CHECK(program_of({"wine", "/games/skse64_loader.exe"}) == "skse64_loader.exe");
+    CHECK(program_of({"C:\\windows\\system32\\winedevice.exe", "SkyrimSE.exe"}) == "winedevice.exe");
+    CHECK(program_of({"wine"}) == "wine");
 }
 
 // --- patch --out: one winning copy, in a folder of its own ---------------------------

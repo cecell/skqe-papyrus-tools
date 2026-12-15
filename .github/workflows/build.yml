@@ -1,6 +1,7 @@
 # Builds the library, pex and the unit tests (hand-built valid and damaged
 # scripts, no game data) on Windows with the same MSVC toolset as local builds,
-# and on Ubuntu 24.04 with gcc 13, the Linux release compiler. The corpus
+# on Ubuntu 24.04 (x86-64 and ARM64) with gcc 13, the Linux release compiler, and
+# on macOS (Apple silicon) with Apple clang, for macOS 14 or newer. The corpus
 # checks (byte-exact rewrite, assembler and compiler round trips) need Skyrim's
 # Data folder and the official Papyrus compiler, so they run locally.
 
@@ -40,7 +41,15 @@ jobs:
           path: build/pex.exe
 
   linux:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            artifact: pex-linux
+          - runner: ubuntu-24.04-arm
+            artifact: pex-linux-arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
 
@@ -64,5 +73,38 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: pex-linux
+          name: ${{ matrix.artifact }}
+          path: build/pex
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test
+        run: |
+          set -euo pipefail
+          command -v ninja > /dev/null || brew install ninja
+          clang --version | head -1
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+          build/pex --help > /dev/null
+
+      - name: Check the binary is portable
+        run: |
+          set -euo pipefail
+          # Apple silicon only, macOS 14 or newer, and nothing from outside the system (Homebrew, the build tree).
+          archs=$(lipo -archs build/pex)
+          minos=$(otool -l build/pex | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+          echo "pex: $archs, macOS $minos or newer" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$archs" != "arm64" ]; then echo "pex is not arm64 only"; exit 1; fi
+          if [ "$minos" != "14.0" ]; then echo "pex targets macOS $minos, not 14.0"; exit 1; fi
+          if otool -L build/pex | tail -n +2 | grep -vE '^[[:space:]]*(/usr/lib/|/System/Library/)'; then
+            echo "pex links a library from outside the system"; exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pex-macos-arm64
           path: build/pex
