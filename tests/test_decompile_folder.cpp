@@ -1,6 +1,7 @@
-// pex decompile into a folder, run as the program: every script gets a file of
-// its own with its own text, the same at any thread count, and a script whose
-// name is taken is reported. The program to test is the first argument.
+// pex decompile and pex recompile into a folder, run as the program: every script
+// gets a file of its own with its own contents, the same at any thread count, and
+// a script whose name is taken is reported. The program to test is the first
+// argument.
 // SPDX-License-Identifier: GPL-3.0-only
 #include "output_names.hpp"
 #include "process.hpp"
@@ -151,6 +152,70 @@ static void test_output_names() {
     CHECK(n[0].takenBy == pextool::OutputName::kNone);
 }
 
+// The bytes of a script with another user name, as pex recompile --user writes it.
+static std::string renamed(pex::Script s, const fs::path& scratch) {
+    s.header.userName = "Someone";
+    put(scratch, s);
+    return slurp(scratch);
+}
+
+// Two folders holding the same file names. Before the fix both copies were
+// written to one file by two threads at once.
+static void test_recompile(const fs::path& program, const fs::path& base) {
+    const int kPairs = 24;
+    std::map<std::string, std::string> top, copies;
+    for (int i = 0; i < kPairs; ++i) {
+        const std::string name = "Same" + std::to_string(i);
+        const pex::Script first = script(name, "First", 300 - i), second = script(name, "Second", 300);
+        put(base / "in" / "a mod" / (name + ".pex"), first);
+        put(base / "in" / "b mod" / (name + ".pex"), second);
+        top[name + ".pex"] = renamed(second, base / "want.pex");
+        copies[name + ".pex"] = renamed(first, base / "want.pex");
+    }
+    for (int round = 0; round < 8; ++round) {
+        const fs::path out = base / ("out" + std::to_string(round));
+        const pextool::RunResult r = pextool::run(
+            program, {"recompile", (base / "in").u8string(), "--user", "Someone", "--out", out.u8string(), "--threads", round == 0 ? "1" : "16"}, base);
+        CHECK(r.started && r.exitCode == 0);
+        for (const auto& [file, bytes] : top) CHECK(slurp(out / file) == bytes);
+        CHECK(folder(out / "copies" / "a mod") == copies);
+        CHECK(contains(r.output, "scripts with the same file name as another: 24"));
+        CHECK(contains(r.output, "Same0.pex -> copies") && contains(r.output, "(at the top: "));
+    }
+    // One file named twice is one script, also when changed in place.
+    const std::string one = (base / "in" / "a mod" / "Same0.pex").u8string(), again = (base / "in" / "a mod" / ".." / "a mod").u8string();
+    const pextool::RunResult r = pextool::run(program, {"recompile", one, again, "--user", "Someone", "--dry-run"}, base);
+    CHECK(contains(r.output, "scripts 24 "));
+    CHECK(!contains(r.output, "warning"));
+}
+
+static void test_output_places() {
+    auto item = [](const char* archive, const char* file, const char* entry, const char* name) {
+        pextool::Item it;
+        it.archive = fs::u8path(archive);
+        it.file = fs::u8path(*archive ? archive : file);
+        it.entryPath = entry;
+        it.name = name;
+        return it;
+    };
+    const std::vector<pextool::Item> items = {
+        item("", "nowhere/loose/x.pex", "", "x.pex"),
+        item("nowhere/one.bsa", "", "scripts\\x.pex", "x.pex"),
+        item("nowhere/two.bsa", "", "scripts\\X.pex", "X.pex"),
+        item("nowhere/other/one.bsa", "", "scripts\\x.pex", "x.pex"),
+        item("nowhere/one.bsa", "", "scripts\\y.pex", "y.pex"),
+        item("nowhere/two.bsa", "", "scripts\\y.pex", "y.pex"),
+        item("nowhere/two.bsa", "", "scripts\\y.pex", "y.pex"),
+    };
+    const std::vector<pextool::OutputPlace> p = pextool::output_places(items);
+    CHECK(p[0].path == fs::path("x.pex") && p[0].takenBy == pextool::OutputName::kNone);  // loose beats archives
+    CHECK(p[1].path == fs::path("copies") / "one.bsa" / "x.pex" && p[1].takenBy == 0);
+    CHECK(p[2].path == fs::path("copies") / "two.bsa" / "X.pex");
+    CHECK(p[3].path == fs::path("copies") / "one.bsa.2" / "x.pex");
+    CHECK(p[4].path == fs::path("copies") / "one.bsa" / "y.pex" && p[4].takenBy == 5);
+    CHECK(p[5].path == fs::path("y.pex") && !p[5].repeat && p[6].repeat);
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: skqe_decompile_folder_tests <pex>\n");
@@ -162,6 +227,8 @@ int main(int argc, char** argv) {
     test_output_names();
     test_same_declared_name(program, dir / "declared");
     test_same_file_name(program, dir / "files");
+    test_output_places();
+    test_recompile(program, dir / "recompile");
     std::error_code ec;
     fs::remove_all(dir, ec);
     if (g_failures) {

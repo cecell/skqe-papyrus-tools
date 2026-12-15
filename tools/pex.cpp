@@ -252,8 +252,13 @@ commands
                                its file name. Nothing else in the file changes.
                                Loose files are rewritten in place (refused while
                                the game runs) or, with --out, copied there changed;
-                               scripts inside archives only with --out. Reads
-                               every written file back
+                               scripts inside archives only with --out. Of
+                               several with one file name, one goes to --out (a
+                               loose file beats an archive's copy, a later one
+                               an earlier one) and the others, with a warning,
+                               to copies\<archive or folder> inside it, where
+                               the game does not look. Reads every written file
+                               back
   check --parse <SourceDir>    parse every .psc below the folder with the compiler
                                front end; lists the files it cannot parse
   check --compile <SourceDir> --pex <input> [--import <dir;dir>] [--flags <flg>]
@@ -2671,9 +2676,32 @@ int cmd_recompile(int argc, char** argv) {
         }
     }
 
+    // Settled before anything is written, so that no two threads write one file.
+    const std::vector<pextool::OutputPlace> places = pextool::output_places(items);
+    if (toOut) {
+        const size_t copies = static_cast<size_t>(
+            std::count_if(places.begin(), places.end(), [](const pextool::OutputPlace& p) { return p.takenBy != pextool::OutputName::kNone; }));
+        if (copies) {
+            std::fprintf(stderr,
+                         "warning: scripts with the same file name as another: %zu. They go to the folder \"copies\" in %s, if they change;"
+                         " the game loads only the one at the top.\n",
+                         copies, o.out.c_str());
+            size_t shown = 0;
+            for (size_t i = 0; i < items.size() && shown < 10; ++i) {
+                if (places[i].takenBy == pextool::OutputName::kNone) continue;
+                std::fprintf(stderr, "  %s -> %s (at the top: %s)\n", items[i].label.c_str(), places[i].path.u8string().c_str(),
+                             items[places[i].takenBy].label.c_str());
+                ++shown;
+            }
+            if (shown < copies) std::fprintf(stderr, "  and %zu more; --dry-run lists where each goes\n", copies - shown);
+        }
+    }
+
     std::atomic<int> changed{0}, same{0}, skipped{0}, failures{0};
+    const size_t repeats = static_cast<size_t>(std::count_if(places.begin(), places.end(), [](const pextool::OutputPlace& p) { return p.repeat; }));
     std::mutex mu;
-    pextool::for_each_parallel(items, o.threads, [&](size_t, const pextool::Item& it, pextool::Loader& ld) {
+    pextool::for_each_parallel(items, o.threads, [&](size_t i, const pextool::Item& it, pextool::Loader& ld) {
+        if (places[i].repeat) return;  // the input names this file twice
         if (!it.archive.empty() && !toOut) {
             ++skipped;
             std::lock_guard<std::mutex> lk(mu);
@@ -2700,7 +2728,7 @@ int cmd_recompile(int argc, char** argv) {
             ++same;
             return;
         }
-        const fs::path target = toOut ? fs::u8path(o.out) / fs::u8path(it.name) : it.file;
+        const fs::path target = toOut ? fs::u8path(o.out) / places[i].path : it.file;
         if (o.dryRun) {
             ++changed;
             std::lock_guard<std::mutex> lk(mu);
@@ -2710,6 +2738,8 @@ int cmd_recompile(int argc, char** argv) {
             return;
         }
         std::string err;
+        std::error_code e2;
+        if (places[i].takenBy != pextool::OutputName::kNone && toOut) fs::create_directories(target.parent_path(), e2);
         if (pex::write_file(s, target, &err) != pex::Status::Ok) {
             ++failures;
             std::lock_guard<std::mutex> lk(mu);
@@ -2729,7 +2759,7 @@ int cmd_recompile(int argc, char** argv) {
         }
         ++changed;
     });
-    std::printf("scripts %zu  %s %d  already as asked %d  skipped %d  failed %d\n", items.size(),
+    std::printf("scripts %zu  %s %d  already as asked %d  skipped %d  failed %d\n", items.size() - repeats,
                 o.dryRun ? "would change" : "changed", changed.load(), same.load(), skipped.load(), failures.load());
     return failures ? 1 : 0;
 }

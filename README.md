@@ -47,6 +47,10 @@ pex compile MyScript.psc --flags TESV_Papyrus_Flags.flg --import "Data\Source\Sc
 
 `pex help` lists every command; `pex <command> --help` shows one in full.
 
+When scripts share a name, `decompile` and `recompile --out` write each to a file of its own and say
+so. Versions before 0.99 could lose one or mix the two:
+[what to run again](https://github.com/cecell/skqe-papyrus-tools/releases/tag/v0.99).
+
 ## Build
 
 ```text
