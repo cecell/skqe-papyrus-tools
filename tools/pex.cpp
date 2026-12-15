@@ -7,6 +7,7 @@
 #include "ci_path.hpp"
 #include "inputs.hpp"
 #include "out_patch.hpp"
+#include "output_names.hpp"
 #include "platform.hpp"
 #include "papyrus/analysis.hpp"
 #include "papyrus/assemble.hpp"
@@ -78,6 +79,13 @@ commands
                                The decompiler consults the other scripts of
                                the input and of --resolve (usually the Data
                                folder) for parent chains and declarations.
+                               In a folder each file is named after the script
+                               it declares. When several declare one name, the
+                               file called that gets it, else the first by file
+                               name; the others are named after their own file,
+                               with a warning. Of copies with one file name only
+                               one is written (loose beats archive, later beats
+                               earlier), with a warning too.
                                --optional-objects declares object parameters
                                "= None" (for import sets that must compile
                                against each other)
@@ -693,7 +701,18 @@ int cmd_decompile(int argc, char** argv) {
     const bool toDir = items.size() > 1 || (!o.out.empty() && fs::is_directory(fs::u8path(o.out), ec));
     if (toDir) {
         fs::create_directories(fs::u8path(o.out), ec);
-        items = pextool::effective_scripts(items);
+        std::vector<std::pair<pextool::Item, pextool::Item>> dropped;
+        items = pextool::effective_scripts(items, &dropped);
+        if (!dropped.empty()) {
+            std::fprintf(stderr,
+                         "warning: copies not written, because another script has the same file name (a loose file beats an archive's copy,"
+                         " a later one an earlier one): %zu. Decompile a copy by itself to get it.\n",
+                         dropped.size());
+            const size_t shown = std::min<size_t>(dropped.size(), 10);
+            for (size_t i = 0; i < shown; ++i)
+                std::fprintf(stderr, "  %s (written: %s)\n", dropped[i].first.label.c_str(), dropped[i].second.label.c_str());
+            if (shown < dropped.size()) std::fprintf(stderr, "  and %zu more\n", dropped.size() - shown);
+        }
     }
     std::vector<pextool::Item> extra;
     if (!collect_resolve(o, extra)) return 2;
@@ -709,7 +728,27 @@ int cmd_decompile(int argc, char** argv) {
     std::atomic<int> failures{0};
     std::atomic<size_t> functions{0}, failedFunctions{0}, namedTemps{0};
     const auto t0 = std::chrono::steady_clock::now();
-    pextool::for_each_parallel(items, o.threads, [&](size_t, const pextool::Item& it, pextool::Loader& ld) {
+    // The names are settled before anything is written, so that no two threads
+    // ever write one file. A script that cannot be read is reported below.
+    std::vector<pextool::OutputName> names;
+    if (toDir) {
+        std::vector<std::string> declared(items.size());
+        pextool::for_each_parallel(items, o.threads, [&](size_t i, const pextool::Item& it, pextool::Loader& ld) {
+            std::vector<uint8_t> bytes;
+            std::string err;
+            pex::Script s;
+            if (ld.load(it, bytes, err) && pex::read(bytes.data(), bytes.size(), s, &err) == pex::Status::Ok && !s.objects.empty())
+                declared[i] = std::string(s.str(s.objects[0].name));
+        });
+        names = pextool::output_names(items, declared);
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (names[i].takenBy == pextool::OutputName::kNone) continue;
+            std::fprintf(stderr, "warning: %s and %s both declare the script %s: the first is written as %s.psc, the second as %s.psc\n",
+                         items[names[i].takenBy].label.c_str(), items[i].label.c_str(), declared[i].c_str(),
+                         names[names[i].takenBy].name.c_str(), names[i].name.c_str());
+        }
+    }
+    pextool::for_each_parallel(items, o.threads, [&](size_t i, const pextool::Item& it, pextool::Loader& ld) {
         pex::Script s;
         if (!load_script(it, ld, s, mu)) {
             ++failures;
@@ -736,10 +775,7 @@ int cmd_decompile(int argc, char** argv) {
             return;
         }
         fs::path target = fs::u8path(o.out);
-        if (toDir) {
-            std::string name = s.objects.empty() ? it.name : std::string(s.str(s.objects[0].name));
-            target /= fs::u8path(name + ".psc");
-        }
+        if (toDir) target /= fs::u8path(names[i].name + ".psc");
         std::ofstream f(target, std::ios::binary | std::ios::trunc);
         if (!f) {
             ++failures;

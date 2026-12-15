@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace pextool {
@@ -74,6 +75,7 @@ inline bool enumerate(const fs::path& input, std::vector<Item>& items, std::vect
 
     if (fs::is_directory(input, ec)) {
         std::vector<fs::path> archives;
+        const size_t first = items.size();
         for (fs::recursive_directory_iterator it(input, fs::directory_options::skip_permission_denied, ec), end;
              it != end; it.increment(ec)) {
             if (ec) break;
@@ -89,6 +91,22 @@ inline bool enumerate(const fs::path& input, std::vector<Item>& items, std::vect
                 archives.push_back(p);
             }
         }
+        // Of two loose files with one name the later wins, so the order must not be
+        // the file system's: Windows lists a folder by name in any case, Linux and
+        // macOS in no order. This is Windows' order everywhere.
+        std::vector<std::pair<std::vector<std::string>, Item>> loose;
+        for (size_t i = first; i < items.size(); ++i) {
+            std::vector<std::string> key;
+            for (const fs::path& part : items[i].file.lexically_relative(input)) {
+                key.push_back(part.u8string());
+                for (char& c : key.back()) c = char(std::toupper(static_cast<unsigned char>(c)));
+            }
+            loose.emplace_back(std::move(key), std::move(items[i]));
+        }
+        std::sort(loose.begin(), loose.end(), [](const auto& a, const auto& b) {
+            return a.first != b.first ? a.first < b.first : a.second.file < b.second.file;
+        });
+        for (size_t i = 0; i < loose.size(); ++i) items[first + i] = std::move(loose[i].second);
         std::sort(archives.begin(), archives.end());
         for (const fs::path& a : archives) add_archive(a);
         return true;
@@ -108,7 +126,8 @@ inline bool enumerate(const fs::path& input, std::vector<Item>& items, std::vect
 // Keeps one item per script name: a loose file beats an archive copy (the
 // game's rule), and among equals the later one wins. For output folders and
 // import sets, where two files cannot share a name.
-inline std::vector<Item> effective_scripts(const std::vector<Item>& items) {
+// `dropped`, when given, gets each copy left out with the one kept in its place.
+inline std::vector<Item> effective_scripts(const std::vector<Item>& items, std::vector<std::pair<Item, Item>>* dropped = nullptr) {
     std::map<std::string, size_t> byName;
     std::vector<Item> out;
     for (const Item& it : items) {
@@ -120,6 +139,14 @@ inline std::vector<Item> effective_scripts(const std::vector<Item>& items) {
             out.push_back(it);
         } else if (!(out[f->second].archive.empty() && !it.archive.empty())) {
             out[f->second] = it;
+        }
+    }
+    if (dropped) {
+        for (const Item& it : items) {
+            std::string key = it.name;
+            std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            const Item& kept = out[byName[key]];
+            if (kept.file != it.file || kept.entryPath != it.entryPath) dropped->emplace_back(it, kept);
         }
     }
     return out;
